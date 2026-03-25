@@ -144,6 +144,9 @@ function rhl7FlushMain(&$amain, $commentdelim = "\n")
 //
 function rhl7FlushMDM($patient_id, $mdm_docname, $mdm_datetime, $mdm_text, $mdm_category_id, $provider)
 {
+    // Set flag to prevent MDM push listener from re-sending received documents
+    $GLOBALS['_mdm_receiving_in_progress'] = true;
+
     if ($patient_id) {
         if (!empty($mdm_docname)) {
             $mdm_docname .= '_';
@@ -163,9 +166,11 @@ function rhl7FlushMDM($patient_id, $mdm_docname, $mdm_datetime, $mdm_text, $mdm_
             }
         }
 
+        $GLOBALS['_mdm_receiving_in_progress'] = false;
         return $rc;
     }
 
+    $GLOBALS['_mdm_receiving_in_progress'] = false;
     return '';
 }
 

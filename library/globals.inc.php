@@ -1710,6 +1710,28 @@ $GLOBALS_METADATA = array(
             'Lab Report',                     // default
             xl('Document category name for storage of electronically received MDM documents.')
         ),
+
+        'mdm_push_enabled' => array(
+            xl('Enable MDM Document Push'),
+            'bool',                           // data type
+            '0',                              // default
+            xl('When enabled, uploading documents to specified categories will trigger an MDM^T02 HL7 message push to the configured endpoint.')
+        ),
+
+        'mdm_push_provider_id' => array(
+            xl('MDM Push Procedure Provider ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('The procedure provider ID (ppid) that defines the MDM push endpoint. Configure the endpoint in Procedures > Providers.')
+        ),
+
+        'mdm_push_category_ids' => array(
+            xl('MDM Push Category IDs'),
+            'text',                           // data type
+            '',                               // default
+            xl('Comma-separated list of document category IDs that should trigger MDM push. Leave empty to push ALL categories.')
+        ),
+
         'generate_doc_thumb' => array(
             xl('Generate thumbnail'),
             'bool',
