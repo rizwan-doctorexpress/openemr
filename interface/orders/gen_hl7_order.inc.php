@@ -38,6 +38,7 @@
 
 require_once("$webserver_root/custom/code_types.inc.php");
 
+use GuzzleHttp\Client;
 use OpenEMR\Common\Logging\EventAuditLogger;
 
 function hl7Text($s)
@@ -474,7 +475,7 @@ function gen_hl7_order($orderid, &$out)
  * @param  string  $out   The HL7 text to be sent.
  * @return string         Error text, or empty if no errors.
  */
-function send_hl7_order($ppid, $out)
+function send_hl7_order($ppid, $out, $audit_event_type = 'proc_order_xmit')
 {
     global $srcdir;
 
@@ -496,7 +497,7 @@ function send_hl7_order($ppid, $out)
         return xl('Internal error: Cannot find MSH-10');
     }
 
-    if ($protocol == 'DL' || $pprow['orders_path'] === '') {
+    if ($protocol == 'DL' || ($pprow['orders_path'] === '' && !in_array($protocol, ['WHTTP', 'MLLP']))) {
         header("Pragma: public");
         header("Expires: 0");
         header("Cache-Control: must-revalidate, post-check=0, pre-check=0");
@@ -535,15 +536,142 @@ function send_hl7_order($ppid, $out)
         } else {
             return xl('Cannot create file') . ' "' . "$filename" . '"';
         }
-    } else { // TBD: Insert "else if ($protocol == '???') {...}" to support other protocols.
+    } elseif ($protocol == 'MLLP') {
+        // MLLP: Send HL7 message via raw TCP socket with MLLP framing.
+        // remote_host format: host:port (e.g., host.docker.internal:2575)
+        $hostport = trim($remote_host);
+        if (empty($hostport)) {
+            return xl('MLLP host:port is not configured for this procedure provider');
+        }
+
+        $parts = explode(':', $hostport);
+        if (count($parts) !== 2 || empty($parts[0]) || !is_numeric($parts[1])) {
+            return xl('MLLP remote host must be in host:port format') . " (e.g., 'hostname:2575')";
+        }
+        $mllp_host = $parts[0];
+        $mllp_port = (int)$parts[1];
+        if ($mllp_port < 1 || $mllp_port > 65535) {
+            return xl('MLLP port must be between 1 and 65535');
+        }
+
+        // MLLP framing: VT (0x0B) + message + FS (0x1C) + CR (0x0D)
+        $mllp_message = "\x0b" . $out . "\x1c\x0d";
+
+        $timeout = 30;
+        $errno = 0;
+        $errstr = '';
+        $socket = @stream_socket_client(
+            "tcp://{$mllp_host}:{$mllp_port}",
+            $errno,
+            $errstr,
+            $timeout
+        );
+        if (!$socket) {
+            return xl('MLLP connection failed') . ": $errstr ($errno)";
+        }
+
+        stream_set_timeout($socket, $timeout);
+
+        // Send the MLLP-framed message
+        $bytes_written = @fwrite($socket, $mllp_message);
+        if ($bytes_written === false || $bytes_written < strlen($mllp_message)) {
+            fclose($socket);
+            return xl('MLLP failed to send complete message');
+        }
+
+        // Read ACK response
+        $ack = '';
+        $start_time = time();
+        while (!feof($socket)) {
+            $chunk = @fread($socket, 8192);
+            if ($chunk === false) {
+                break;
+            }
+            $ack .= $chunk;
+            // Check for MLLP end-of-message marker
+            if (strpos($ack, "\x1c\x0d") !== false) {
+                break;
+            }
+            if ((time() - $start_time) > $timeout) {
+                fclose($socket);
+                return xl('MLLP timeout waiting for ACK response');
+            }
+            $meta = stream_get_meta_data($socket);
+            if ($meta['timed_out']) {
+                fclose($socket);
+                return xl('MLLP timeout waiting for ACK response');
+            }
+        }
+
+        fclose($socket);
+
+        // Strip MLLP framing from ACK and validate MSA segment
+        $ack = trim($ack, "\x0b\x1c\x0d");
+        if (!empty($ack)) {
+            $ack_segments = explode("\r", $ack);
+            foreach ($ack_segments as $seg) {
+                if (str_starts_with($seg, 'MSA')) {
+                    $msa_fields = explode('|', $seg);
+                    $ack_code = $msa_fields[1] ?? '';
+                    if (in_array($ack_code, ['AR', 'AE', 'CR', 'CE'])) {
+                        $ack_text = $msa_fields[3] ?? xl('Order was rejected by the receiving system');
+                        return xl('MLLP ACK indicates rejection') . ": $ack_code - $ack_text";
+                    }
+                    break;
+                }
+            }
+        }
+    } elseif ($protocol == 'WHTTP') {
+        // Webhook HTTP POST: Send HL7 message via HTTP POST to a configured URL.
+        // remote_host = full URL (e.g., http://host.docker.internal:8080/api/hl7)
+        // login/password used for HTTP Basic Auth if both are non-empty.
+        $url = trim($remote_host);
+        if (empty($url)) {
+            return xl('Webhook URL is not configured for this procedure provider');
+        }
+
+        $parsed = parse_url($url);
+        if (empty($parsed['scheme']) || !in_array(strtolower($parsed['scheme']), ['http', 'https'])) {
+            return xl('Webhook URL must start with http:// or https://');
+        }
+
+        $options = [
+            'body' => $out,
+            'headers' => [
+                'Content-Type' => 'x-application/hl7-v2+er7',
+                'Accept' => 'application/hl7-v2',
+            ],
+            'timeout' => 30,
+            'connect_timeout' => 10,
+            'http_errors' => false,
+        ];
+
+        if (!empty($pprow['login']) && !empty($pprow['password'])) {
+            $options['auth'] = [$pprow['login'], $pprow['password']];
+        }
+
+        try {
+            $client = new Client();
+            $response = $client->post($url, $options);
+            $statusCode = $response->getStatusCode();
+            if ($statusCode < 200 || $statusCode >= 300) {
+                $body = substr((string)$response->getBody(), 0, 500);
+                return xl('Webhook returned error') . " HTTP $statusCode: $body";
+            }
+        } catch (\GuzzleHttp\Exception\ConnectException $e) {
+            return xl('Webhook connection failed') . ': ' . $e->getMessage();
+        } catch (\Exception $e) {
+            return xl('Webhook request failed') . ': ' . $e->getMessage();
+        }
+    } else {
         return xl('This protocol is not implemented') . ": '$protocol'";
     }
 
   // Falling through to here indicates success.
     EventAuditLogger::instance()->newEvent(
-        "proc_order_xmit",
-        $_SESSION['authUser'],
-        $_SESSION['authProvider'],
+        $audit_event_type,
+        $_SESSION['authUser'] ?? 'system',
+        $_SESSION['authProvider'] ?? '',
         1,
         "ID: $msgid Protocol: $protocol Host: $remote_host"
     );

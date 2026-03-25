@@ -234,7 +234,7 @@ if (($_POST['bn_save'] ?? null) || !empty($_POST['bn_xmit']) || !empty($_POST['b
         $viewmode = true;
     }
 
-    $log_file = $GLOBALS["OE_SITE_DIR"] . "/documents/labs/" . check_file_dir_name(get_lab_name($ppid)) . "/logs/" . check_file_dir_name($formid) . "_order_log.log";
+    $log_file = $GLOBALS["OE_SITE_DIR"] . "/documents/labs/" . check_file_dir_name(preg_replace('/[^A-Za-z0-9_.-]/', '_', get_lab_name($ppid))) . "/logs/" . check_file_dir_name($formid) . "_order_log.log";
     $order_log = $_POST['order_log'] ?? '';
     if ($order_log) {
         file_put_contents($log_file, $order_log);
@@ -557,7 +557,7 @@ $account = $location['facility_code'] ?? '';
 $account_name = $location['name'] ?? '';
 $account_facility = $location['id'] ?? '';
 if (!empty($row['lab_id'])) {
-    $log_file = $GLOBALS["OE_SITE_DIR"] . "/documents/labs/" . check_file_dir_name(get_lab_name($row['lab_id'])) . "/logs/";
+    $log_file = $GLOBALS["OE_SITE_DIR"] . "/documents/labs/" . check_file_dir_name(preg_replace('/[^A-Za-z0-9_.-]/', '_', get_lab_name($row['lab_id']))) . "/logs/";
 
     if (!is_dir($log_file)) {
         if (!mkdir($log_file, 0755, true) && !is_dir($log_file)) {
