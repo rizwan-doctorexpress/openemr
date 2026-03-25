@@ -201,7 +201,7 @@ Channel XML files are located in `healthcare_setup/oie/channels/`.
 
 ## Useful Commands
 
-```bash
+
 # Check OpenEMR container logs
 docker logs development-easy-openemr-1 -f
 
