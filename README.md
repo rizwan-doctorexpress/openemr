@@ -1,67 +1,172 @@
-![Syntax Status](https://github.com/openemr/openemr/workflows/Syntax/badge.svg?branch=rel-703)
-![Styling Status](https://github.com/openemr/openemr/workflows/Styling/badge.svg?branch=rel-703)
-![Testing Status](https://github.com/openemr/openemr/workflows/Test/badge.svg?branch=rel-703)
+# OpenEMR Custom - Doctors Express
 
-[![Backers on Open Collective](https://opencollective.com/openemr/backers/badge.svg)](#backers) [![Sponsors on Open Collective](https://opencollective.com/openemr/sponsors/badge.svg)](#sponsors)
+Custom OpenEMR fork with HL7 integration enhancements for healthcare interoperability. Built on top of the [official OpenEMR](https://github.com/openemr/openemr) codebase with custom features for HL7 message exchange with external systems via OIE (Open Integration Engine).
 
-# OpenEMR
+---
 
-[OpenEMR](https://open-emr.org) is a Free and Open Source electronic health records and medical practice management application. It features fully integrated electronic health records, practice management, scheduling, electronic billing, internationalization, free support, a vibrant community, and a whole lot more. It runs on Windows, Linux, Mac OS X, and many other platforms.
+## Architecture
 
-### Contributing
-
-OpenEMR is a leader in healthcare open source software and comprises a large and diverse community of software developers, medical providers and educators with a very healthy mix of both volunteers and professionals. [Join us and learn how to start contributing today!](https://open-emr.org/wiki/index.php/FAQ#How_do_I_begin_to_volunteer_for_the_OpenEMR_project.3F)
-
-> Already comfortable with git? Check out [CONTRIBUTING.md](CONTRIBUTING.md) for quick setup instructions and requirements for contributing to OpenEMR by resolving a bug or adding an awesome feature 😊.
-
-### Support
-
-Community and Professional support can be found [here](https://open-emr.org/wiki/index.php/OpenEMR_Support_Guide).
-
-Extensive documentation and forums can be found on the [OpenEMR website](https://open-emr.org) that can help you to become more familiar about the project 📖.
-
-### Reporting Issues and Bugs
-
-Report these on the [Issue Tracker](https://github.com/openemr/openemr/issues). If you are unsure if it is an issue/bug, then always feel free to use the [Forum](https://community.open-emr.org/) and [Chat](https://www.open-emr.org/chat/) to discuss about the issue 🪲.
-
-### Reporting Security Vulnerabilities
-
-Check out [SECURITY.md](.github/SECURITY.md)
-
-### API
-
-Check out [API_README.md](API_README.md)
-
-### Docker
-
-Check out [DOCKER_README.md](DOCKER_README.md)
-
-### FHIR
-
-Check out [FHIR_README.md](FHIR_README.md)
-
-### For Developers
-
-If using OpenEMR directly from the code repository, then the following commands will build OpenEMR (Node.js version 20.* is required) :
-
-```shell
-composer install --no-dev
-npm install
-npm run build
-composer dump-autoload -o
+```
+┌──────────────┐     ┌──────────────┐     ┌──────────────┐
+│   OpenEMR    │────>│     OIE      │────>│   eCW / EHR  │
+│  (Port 8300) │<────│ (Port 8443)  │<────│  (External)  │
+└──────┬───────┘     └──────┬───────┘     └──────────────┘
+       │                    │
+┌──────┴───────┐     ┌──────┴───────┐
+│  MariaDB     │     │  PostgreSQL  │
+│  (Port 3306) │     │  (OIE DB)    │
+└──────────────┘     └──────────────┘
 ```
 
-### Contributors
+### Components
 
-This project exists thanks to all the people who have contributed. [[Contribute]](CONTRIBUTING.md).
-<a href="https://github.com/openemr/openemr/graphs/contributors"><img src="https://opencollective.com/openemr/contributors.svg?width=890" /></a>
+| Service | Description | Port |
+|---------|-------------|------|
+| **OpenEMR** | Electronic Health Record system | 8300 (HTTP), 9300 (HTTPS) |
+| **MariaDB** | OpenEMR database | 3306 |
+| **OIE** | Open Integration Engine (Mirth Connect fork) - HL7 message router | 8443 (Web UI) |
+| **PostgreSQL** | OIE database | 5432 |
+| **Order Watcher** | inotify-based file watcher for HL7 order files | - |
 
+---
 
-### Sponsors
+## Prerequisites
 
-Thanks to our [ONC Certification Major Sponsors](https://www.open-emr.org/wiki/index.php/OpenEMR_Certification_Stage_III_Meaningful_Use#Major_sponsors)!
+- **Docker** and **Docker Compose** (v2+)
+- **Git**
+- **Python 3** (for mock test servers)
+- ~4GB free RAM for all containers
 
+---
 
-### License
+## Quick Start
 
-[GNU GPL](LICENSE)
+### 1. Clone the Repository
+
+```bash
+git clone git@github.com:Doctors-Express/openemr-custom.git
+cd openemr-custom
+```
+
+### 2. Start OpenEMR (Development Mode)
+
+```bash
+cd docker/development-easy
+docker compose up -d
+```
+
+This starts OpenEMR + MariaDB. Wait ~60 seconds for initial setup.
+
+### 3. Access OpenEMR
+
+| URL | Purpose |
+|-----|---------|
+| `http://localhost:8300` | OpenEMR Web UI |
+| `https://localhost:9300` | OpenEMR Web UI (HTTPS) |
+
+**Default credentials:** `admin` / `pass`
+
+### 4. Start OIE (Integration Engine)
+
+The OIE stack runs from a separate Docker Compose file (in the healthcare_setup directory):
+
+```bash
+cd healthcare_setup
+docker compose up -d
+```
+
+| URL | Purpose |
+|-----|---------|
+| `https://localhost:8443` | OIE Web UI (Mirth Connect) |
+
+**Default credentials:** `admin` / `admin`
+
+---
+
+## Docker Networking
+
+OpenEMR and OIE run in **separate Docker Compose stacks**. To communicate between them:
+
+- From OIE to OpenEMR: Use `host.docker.internal:<port>`
+- From OpenEMR to OIE: Use `host.docker.internal:<port>`
+
+Example: OpenEMR pushes HL7 messages to OIE MLLP listener at `host.docker.internal:6661`.
+
+---
+
+## Procedure Provider Configuration
+
+HL7 message exchange requires configuring **Procedure Providers** in OpenEMR:
+
+1. Go to **Procedures > Providers > Add New**
+2. Configure the endpoint:
+
+| Field | Description | Example |
+|-------|-------------|---------|
+| Name | Descriptive name | `OIE Lab Orders` |
+| Protocol | `MLLP` or `WHTTP` | `MLLP` |
+| Remote Host | `host:port` for MLLP, full URL for WHTTP | `host.docker.internal:6661` |
+| Sending App | Your application ID | `OpenEMR` |
+| Sending Facility | Your facility ID | `DoctorsExpress` |
+| Receiving App | Target application ID | `OIE` |
+| Receiving Facility | Target facility ID | `eCW` |
+| DorP | Processing mode | `P` (Production) |
+
+---
+
+## Branch Strategy
+
+```
+main                          <- Clean OpenEMR base + setup docs
+ |
+ |-- feature/lab-orders-push  <- MLLP/WHTTP protocol for procedure orders
+ |       PR #1 -> main
+ |
+ +-- feature/mdm-document-push <- Auto-push documents as MDM^T02
+         PR #2 -> main (merge after PR #1)
+```
+
+| Branch | Description | Documentation |
+|--------|-------------|---------------|
+| `main` | Clean OpenEMR codebase + setup guide | This README |
+| `feature/lab-orders-push` | MLLP and WHTTP protocol support for HL7 ORM^O01 lab orders | `LAB_ORDERS_PUSH.md` |
+| `feature/mdm-document-push` | Automatic MDM^T02 document push on file upload | `MDM_DOCUMENT_PUSH.md` |
+
+---
+
+## OIE Channels
+
+| Channel | Port | Protocol | Direction | Purpose |
+|---------|------|----------|-----------|---------|
+| CH-D Lab Orders | 6661 | MLLP | OpenEMR -> OIE -> eCW | Procedure order transmission |
+| CH-E MDM Documents | 6671 | MLLP | OpenEMR -> OIE -> eCW | Document push (PDF, images) |
+
+Channel XML files are located in `healthcare_setup/oie/channels/`.
+
+---
+
+## Useful Commands
+
+```bash
+# Check OpenEMR container logs
+docker logs development-easy-openemr-1 -f
+
+# Check OIE container logs
+docker logs oie -f
+
+# Check OIE channel activity
+docker logs oie 2>&1 | grep "\[CH-D\]"   # Lab orders channel
+docker logs oie 2>&1 | grep "\[CH-E\]"   # MDM documents channel
+
+# Restart OpenEMR
+cd docker/development-easy && docker compose restart
+
+# Restart OIE
+cd healthcare_setup && docker compose restart oie
+```
+
+---
+
+## License
+
+[GNU General Public License 3](LICENSE)
