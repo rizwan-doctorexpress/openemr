@@ -200,7 +200,7 @@ Channel XML files are located in `healthcare_setup/oie/channels/`.
 ---
 
 ## Useful Commands
-
+```bash
 
 # Check OpenEMR container logs
 docker logs development-easy-openemr-1 -f
@@ -215,10 +215,10 @@ docker logs oie 2>&1 | grep "\[CH-E\]"   # MDM documents channel
 # Restart OpenEMR
 cd docker/development-easy && docker compose restart
 
-
+```
 
 ## QUICK START 
-                                                                                                                                                                                                        
+  ```bash                                                                                                                                                                                                  
   #1. Clone the repo                                                                                                                                                                                       
   git clone git@github.com:Doctors-Express/openemr-custom.git                                                                                                                                             
   cd openemr-custom                       
@@ -234,7 +234,7 @@ cd docker/development-easy && docker compose restart
  # - http://localhost:8300
  # - Login: admin / pass
 
- # ---
+
   #To pull latest changes later:
   cd openemr-custom
   git checkout feature/mdm-document-push
@@ -243,3 +243,4 @@ cd docker/development-easy && docker compose restart
   # Restart to pick up code changes
   cd docker/development-easy
   docker compose restart
+```
