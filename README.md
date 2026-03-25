@@ -217,8 +217,7 @@ cd docker/development-easy && docker compose restart
 
 
 
-
-# QUICK START 
+## QUICK START 
                                                                                                                                                                                                         
   #1. Clone the repo                                                                                                                                                                                       
   git clone git@github.com:Doctors-Express/openemr-custom.git                                                                                                                                             
