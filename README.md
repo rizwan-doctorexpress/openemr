@@ -167,6 +167,80 @@ cd healthcare_setup && docker compose restart oie
 
 ---
 
-## License
 
-[GNU General Public License 3](LICENSE)
+## Branch Strategy
+
+```
+main                          <- Clean OpenEMR base + setup docs
+ |
+ |-- feature/lab-orders-push  <- MLLP/WHTTP protocol for procedure orders
+ |       PR #1 -> main
+ |
+ +-- feature/mdm-document-push <- Auto-push documents as MDM^T02
+         PR #2 -> main (merge after PR #1)
+```
+
+| Branch | Description | Documentation |
+|--------|-------------|---------------|
+| `main` | Clean OpenEMR codebase + setup guide | This README |
+| `feature/lab-orders-push` | MLLP and WHTTP protocol support for HL7 ORM^O01 lab orders | `LAB_ORDERS_PUSH.md` |
+| `feature/mdm-document-push` | Automatic MDM^T02 document push on file upload | `MDM_DOCUMENT_PUSH.md` |
+
+---
+
+## OIE Channels
+
+| Channel | Port | Protocol | Direction | Purpose |
+|---------|------|----------|-----------|---------|
+| CH-D Lab Orders | 6661 | MLLP | OpenEMR -> OIE -> eCW | Procedure order transmission |
+| CH-E MDM Documents | 6671 | MLLP | OpenEMR -> OIE -> eCW | Document push (PDF, images) |
+
+Channel XML files are located in `healthcare_setup/oie/channels/`.
+
+---
+
+## Useful Commands
+
+```bash
+# Check OpenEMR container logs
+docker logs development-easy-openemr-1 -f
+
+# Check OIE container logs
+docker logs oie -f
+
+# Check OIE channel activity
+docker logs oie 2>&1 | grep "\[CH-D\]"   # Lab orders channel
+docker logs oie 2>&1 | grep "\[CH-E\]"   # MDM documents channel
+
+# Restart OpenEMR
+cd docker/development-easy && docker compose restart
+
+
+
+
+# QUICK START 
+                                                                                                                                                                                                        
+  #1. Clone the repo                                                                                                                                                                                       
+  git clone git@github.com:Doctors-Express/openemr-custom.git                                                                                                                                             
+  cd openemr-custom                       
+                                                                                                                                                                                                          
+  #2. Switch to the latest working branch                                                                                                                                                                  
+  git checkout feature/mdm-document-push                                                                                                                                                                  
+                                                                                                                                                                                                          
+  #3. Start OpenEMR                                                                                                                                                                                      
+  cd docker/development-easy
+  docker compose up -d
+
+ # 4. Wait ~60 seconds, then open:
+ # - http://localhost:8300
+ # - Login: admin / pass
+
+ # ---
+  #To pull latest changes later:
+  cd openemr-custom
+  git checkout feature/mdm-document-push
+  git pull origin feature/mdm-document-push
+
+  # Restart to pick up code changes
+  cd docker/development-easy
+  docker compose restart
