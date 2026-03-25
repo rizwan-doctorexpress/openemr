@@ -1,172 +1,195 @@
-# OpenEMR Custom - Doctors Express
+# Lab Orders Push - MLLP & WHTTP Protocol Support
 
-Custom OpenEMR fork with HL7 integration enhancements for healthcare interoperability. Built on top of the [official OpenEMR](https://github.com/openemr/openemr) codebase with custom features for HL7 message exchange with external systems via OIE (Open Integration Engine).
+## Overview
+
+This feature adds **MLLP (Minimal Lower Layer Protocol)** and **WHTTP (Webhook HTTP)** transmission protocols to OpenEMR's procedure order system. Previously, OpenEMR could only generate HL7 ORM^O01 order messages and save them to the filesystem (`DL` protocol) or submit via SFTP. This adds real-time push capability to send orders directly to integration engines (OIE/Mirth Connect) or external EHR systems (eCW) over the network.
 
 ---
 
-## Architecture
+## Data Flow
 
 ```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   OpenEMR    │────>│     OIE      │────>│   eCW / EHR  │
-│  (Port 8300) │<────│ (Port 8443)  │<────│  (External)  │
-└──────┬───────┘     └──────┬───────┘     └──────────────┘
-       │                    │
-┌──────┴───────┐     ┌──────┴───────┐
-│  MariaDB     │     │  PostgreSQL  │
-│  (Port 3306) │     │  (OIE DB)    │
-└──────────────┘     └──────────────┘
+OpenEMR                           OIE                          eCW
+┌──────────────┐    MLLP/TCP     ┌──────────────┐   MLLP/TCP  ┌──────────────┐
+│ Procedure    │───────────────> │ CH-D Lab     │────────────>│ eCW Lab      │
+│ Order Form   │  ORM^O01 HL7   │ Orders       │  ORM^O01    │ Orders       │
+│              │<───────────────│ (port 6661)  │<────────────│ Receiver     │
+│              │   ACK^O01      │              │  ACK^O01    │              │
+└──────────────┘                └──────────────┘             └──────────────┘
 ```
 
-### Components
-
-| Service | Description | Port |
-|---------|-------------|------|
-| **OpenEMR** | Electronic Health Record system | 8300 (HTTP), 9300 (HTTPS) |
-| **MariaDB** | OpenEMR database | 3306 |
-| **OIE** | Open Integration Engine (Mirth Connect fork) - HL7 message router | 8443 (Web UI) |
-| **PostgreSQL** | OIE database | 5432 |
-| **Order Watcher** | inotify-based file watcher for HL7 order files | - |
-
 ---
 
-## Prerequisites
+## Changes Made
 
-- **Docker** and **Docker Compose** (v2+)
-- **Git**
-- **Python 3** (for mock test servers)
-- ~4GB free RAM for all containers
+### Modified Files
 
----
+#### 1. `interface/orders/gen_hl7_order.inc.php`
 
-## Quick Start
+**Primary change** - Added two new protocol implementations to `send_hl7_order()`:
 
-### 1. Clone the Repository
+**MLLP Protocol** (lines 539-623):
+- Raw TCP socket connection with MLLP framing (`\x0b` + message + `\x1c\x0d`)
+- Parses `Remote Host` field as `host:port` format
+- 30-second connection and read timeout
+- Reads and validates ACK response (checks MSA segment for AA/AE/AR)
+- Returns error on rejection (AE, AR, CR, CE codes)
+
+**WHTTP Protocol** (lines 624-665):
+- HTTP POST via GuzzleHttp Client
+- Parses `Remote Host` field as full URL (`http://host:port/path`)
+- Content-Type: `x-application/hl7-v2+er7`
+- Optional HTTP Basic Auth using procedure provider login/password
+- Validates HTTP response status code (2xx = success)
+
+**Other changes**:
+- Added `use GuzzleHttp\Client;` import
+- Added optional `$audit_event_type` parameter to `send_hl7_order()` (backward compatible, defaults to `'proc_order_xmit'`)
+- Fixed DL protocol guard to not catch MLLP/WHTTP when `orders_path` is empty
+- Added null coalescing for `$_SESSION['authUser']` and `$_SESSION['authProvider']`
+
+#### 2. `interface/forms/procedure_order/common.php`
+
+- Added `MLLP` and `WHTTP` to the protocol dropdown options in the procedure order form
+
+#### 3. `interface/orders/procedure_provider_edit.php`
+
+- Added `MLLP` and `WHTTP` to the protocol dropdown in the procedure provider configuration page
+- These options appear alongside existing protocols (DL, SFTP, FS)
+
+### New Files
+
+#### 4. `docker/development-easy/test_mllp_send.php`
+
+Standalone test script to send a sample ORM^O01 HL7 message via MLLP to any endpoint.
 
 ```bash
-git clone git@github.com:Doctors-Express/openemr-custom.git
-cd openemr-custom
+# Usage (from inside OpenEMR container or host):
+php test_mllp_send.php [host] [port]
+php test_mllp_send.php host.docker.internal 6661
 ```
 
-### 2. Start OpenEMR (Development Mode)
+---
+
+## MLLP Protocol Details
+
+### Framing
+
+MLLP wraps HL7 messages in a simple envelope:
+
+```
+\x0B (VT - Start Block)
+  <HL7 Message Content>
+\x1C (FS - End Block)
+\x0D (CR - Carriage Return)
+```
+
+### Configuration
+
+In the Procedure Provider settings, set:
+- **Protocol**: `MLLP`
+- **Remote Host**: `host:port` (e.g., `host.docker.internal:6661`)
+
+### ACK Handling
+
+After sending, the implementation reads the MLLP-framed ACK response and checks the MSA segment:
+- `AA` (Application Accept) → Success
+- `AE` (Application Error) → Returns error with rejection message
+- `AR` (Application Reject) → Returns error with rejection message
+
+---
+
+## WHTTP Protocol Details
+
+### Configuration
+
+In the Procedure Provider settings, set:
+- **Protocol**: `WHTTP`
+- **Remote Host**: Full URL (e.g., `http://host.docker.internal:8080/api/hl7`)
+- **Login/Password**: Optional HTTP Basic Auth credentials
+
+### Request Format
+
+```
+POST <url> HTTP/1.1
+Content-Type: x-application/hl7-v2+er7
+Accept: application/hl7-v2
+Authorization: Basic <base64> (if login/password set)
+
+MSH|^~\&|...
+PID|...
+ORC|...
+OBR|...
+```
+
+---
+
+## Configuration Guide
+
+### 1. Create a Procedure Provider
+
+Go to **Procedures > Providers > Add New**:
+
+| Field | MLLP Example | WHTTP Example |
+|-------|-------------|---------------|
+| Name | `OIE Lab Orders (MLLP)` | `OIE Lab Orders (HTTP)` |
+| Protocol | `MLLP` | `WHTTP` |
+| Remote Host | `host.docker.internal:6661` | `http://host.docker.internal:8080/api/hl7` |
+| Sending App | `OpenEMR` | `OpenEMR` |
+| Sending Facility | `DoctorsExpress` | `DoctorsExpress` |
+| Receiving App | `OIE` | `OIE` |
+| Receiving Facility | `eCW` | `eCW` |
+| DorP | `P` | `P` |
+
+### 2. Create a Procedure Order
+
+1. Open a patient chart
+2. Go to **Procedures > New Order**
+3. Select the lab and test
+4. Click **Send Order**
+5. The HL7 ORM^O01 message is sent via the configured protocol
+
+---
+
+## Testing
+
+### Test with MLLP Script
 
 ```bash
-cd docker/development-easy
-docker compose up -d
+# Send a sample ORM^O01 to OIE:
+php docker/development-easy/test_mllp_send.php host.docker.internal 6661
 ```
 
-This starts OpenEMR + MariaDB. Wait ~60 seconds for initial setup.
-
-### 3. Access OpenEMR
-
-| URL | Purpose |
-|-----|---------|
-| `http://localhost:8300` | OpenEMR Web UI |
-| `https://localhost:9300` | OpenEMR Web UI (HTTPS) |
-
-**Default credentials:** `admin` / `pass`
-
-### 4. Start OIE (Integration Engine)
-
-The OIE stack runs from a separate Docker Compose file (in the healthcare_setup directory):
+### Test with Mock eCW Server
 
 ```bash
-cd healthcare_setup
-docker compose up -d
+# Start mock server (in healthcare_setup/scripts/):
+python3 mock_ecw_mllp_server.py
+
+# Then send an order from OpenEMR or use the test script
 ```
 
-| URL | Purpose |
-|-----|---------|
-| `https://localhost:8443` | OIE Web UI (Mirth Connect) |
-
-**Default credentials:** `admin` / `admin`
-
----
-
-## Docker Networking
-
-OpenEMR and OIE run in **separate Docker Compose stacks**. To communicate between them:
-
-- From OIE to OpenEMR: Use `host.docker.internal:<port>`
-- From OpenEMR to OIE: Use `host.docker.internal:<port>`
-
-Example: OpenEMR pushes HL7 messages to OIE MLLP listener at `host.docker.internal:6661`.
-
----
-
-## Procedure Provider Configuration
-
-HL7 message exchange requires configuring **Procedure Providers** in OpenEMR:
-
-1. Go to **Procedures > Providers > Add New**
-2. Configure the endpoint:
-
-| Field | Description | Example |
-|-------|-------------|---------|
-| Name | Descriptive name | `OIE Lab Orders` |
-| Protocol | `MLLP` or `WHTTP` | `MLLP` |
-| Remote Host | `host:port` for MLLP, full URL for WHTTP | `host.docker.internal:6661` |
-| Sending App | Your application ID | `OpenEMR` |
-| Sending Facility | Your facility ID | `DoctorsExpress` |
-| Receiving App | Target application ID | `OIE` |
-| Receiving Facility | Target facility ID | `eCW` |
-| DorP | Processing mode | `P` (Production) |
-
----
-
-## Branch Strategy
-
-```
-main                          <- Clean OpenEMR base + setup docs
- |
- |-- feature/lab-orders-push  <- MLLP/WHTTP protocol for procedure orders
- |       PR #1 -> main
- |
- +-- feature/mdm-document-push <- Auto-push documents as MDM^T02
-         PR #2 -> main (merge after PR #1)
-```
-
-| Branch | Description | Documentation |
-|--------|-------------|---------------|
-| `main` | Clean OpenEMR codebase + setup guide | This README |
-| `feature/lab-orders-push` | MLLP and WHTTP protocol support for HL7 ORM^O01 lab orders | `LAB_ORDERS_PUSH.md` |
-| `feature/mdm-document-push` | Automatic MDM^T02 document push on file upload | `MDM_DOCUMENT_PUSH.md` |
-
----
-
-## OIE Channels
-
-| Channel | Port | Protocol | Direction | Purpose |
-|---------|------|----------|-----------|---------|
-| CH-D Lab Orders | 6661 | MLLP | OpenEMR -> OIE -> eCW | Procedure order transmission |
-| CH-E MDM Documents | 6671 | MLLP | OpenEMR -> OIE -> eCW | Document push (PDF, images) |
-
-Channel XML files are located in `healthcare_setup/oie/channels/`.
-
----
-
-## Useful Commands
+### Verify in OIE
 
 ```bash
-# Check OpenEMR container logs
-docker logs development-easy-openemr-1 -f
-
-# Check OIE container logs
-docker logs oie -f
-
-# Check OIE channel activity
-docker logs oie 2>&1 | grep "\[CH-D\]"   # Lab orders channel
-docker logs oie 2>&1 | grep "\[CH-E\]"   # MDM documents channel
-
-# Restart OpenEMR
-cd docker/development-easy && docker compose restart
-
-# Restart OIE
-cd healthcare_setup && docker compose restart oie
+# Check OIE logs for received lab orders:
+docker logs oie 2>&1 | grep "\[CH-D\]"
 ```
 
 ---
 
-## License
+## Troubleshooting
 
-[GNU General Public License 3](LICENSE)
+### MLLP connection failed
+- Verify the host:port is correct and the listener is running
+- For Docker: use `host.docker.internal` (not `localhost`) for cross-stack communication
+- Check firewall/port accessibility
+
+### MLLP ACK indicates rejection
+- Check the MSA segment in the ACK for details
+- Common causes: malformed HL7, missing required fields, patient not found on receiving system
+
+### Webhook returned error HTTP 4xx/5xx
+- Verify the URL is correct and the endpoint is running
+- Check if Basic Auth credentials are needed
+- Review the response body for error details
