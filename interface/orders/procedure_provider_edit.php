@@ -355,6 +355,8 @@ function onvalue($name)
                                             'FS' => xl('Local Filesystem'),
                                             'WS' => xl('Web Service'),
                                             'DORN' => xl('Dorn'),
+                                            'MLLP' => xl('MLLP (TCP Socket)'),
+                                            'WHTTP' => xl('Webhook (HTTP Post)'),
                                             ) as $key => $value
                                         ) {
                                             echo "    <option value='" . attr($key) . "'";
@@ -396,6 +398,8 @@ function onvalue($name)
                             <p><?php echo xlt("Secure File Transfer Protocol, or SFTP is a network protocol that provides file access, file transfer, and file management over a secure connection"); ?></p>
                             <p><?php echo xlt("Local Filesystem will store the order as a HL7v2.3 message in a predefined location in the local server hosting openEMR"); ?></p>
                             <p><?php echo xlt("Select Bidirectional or Results Only as appropriate, again only used for electronic orders"); ?></p>
+                            <p><?php echo xlt("MLLP (TCP Socket) will send the order as a HL7v2.3 message via a raw TCP socket connection using standard MLLP framing. Enter the host and port in the Remote Host field as host:port (e.g., mirth-server:2575). This is the standard HL7 transport protocol used by most lab systems and integration engines like Mirth Connect."); ?></p>
+                            <p><?php echo xlt("Webhook (HTTP Post) will send the order as a HL7v2.3 message via an HTTP POST request to the URL configured in the Remote Host field (e.g., http://mirth-server:8080/api/hl7). If Login and Password are provided, they will be used for HTTP Basic Authentication."); ?></p>
                         </div>
                     </div>
                 </div>
@@ -416,7 +420,7 @@ function onvalue($name)
                         </div>
                         <div id="login_info" class="collapse">
                             <a href="#login_info" data-toggle="collapse" class="oe-pull-away"><i class="fa fa-times oe-help-x" aria-hidden="true"></i></a>
-                            <p><?php echo xlt("Login - details are only required if you are connecting to a facility using the SFTP protocol "); ?></p>
+                            <p><?php echo xlt("Login - details are only required if you are connecting to a facility using the SFTP protocol or using Webhook (HTTP Post) with Basic Authentication"); ?></p>
                             <p><?php echo xlt("Type in the username and password provided by the facility"); ?></p>
                         </div>
                     </div>
@@ -434,7 +438,7 @@ function onvalue($name)
                         <div id="remote_host_info" class="collapse">
                             <a href="#remote_host_info" data-toggle="collapse" class="oe-pull-away"><i class="fa fa-times oe-help-x" aria-hidden="true"></i></a>
                             <p><?php echo xlt("Remote Host - is only required if you are submitting an electronic order to an external facility or just receiving results from it"); ?></p>
-                            <p><?php echo xlt("Type in the URL of the external facility to which the order will be sent, this will be provided by the facility"); ?></p>
+                            <p><?php echo xlt("For SFTP, enter the hostname of the SFTP server. For MLLP, enter host:port (e.g., mirth-server:2575). For Webhook, enter the full URL including http:// or https:// (e.g., http://mirth-server:8080/api/hl7)."); ?></p>
                         </div>
                     </div>
                 </div>
