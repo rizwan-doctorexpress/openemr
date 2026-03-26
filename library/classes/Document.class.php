@@ -24,6 +24,7 @@ use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Crypto\CryptoGen;
 use OpenEMR\Common\ORDataObject\ORDataObject;
 use OpenEMR\Common\Uuid\UuidRegistry;
+use OpenEMR\Events\PatientDocuments\PatientDocumentCreateEvent;
 use OpenEMR\Events\PatientDocuments\PatientDocumentStoreOffsite;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 
@@ -257,6 +258,17 @@ class Document extends ORDataObject
         }
 
         $this->eventDispatcher = $GLOBALS['kernel']->getEventDispatcher();
+
+        // Register MDM push listener once if enabled
+        static $mdmListenerRegistered = false;
+        if (!$mdmListenerRegistered && !empty($GLOBALS['mdm_push_enabled'])) {
+            require_once(__DIR__ . "/../mdm_push_listener.php");
+            $this->eventDispatcher->addListener(
+                PatientDocumentCreateEvent::EVENT_POST_CREATE,
+                'mdm_push_on_document_create'
+            );
+            $mdmListenerRegistered = true;
+        }
     }
 
     /**
@@ -1110,6 +1122,21 @@ class Document extends ORDataObject
         if (is_numeric($this->get_id()) && is_numeric($category_id)) {
             $sql = "REPLACE INTO categories_to_documents SET category_id = ?, document_id = ?";
             $this->_db->Execute($sql, array($category_id, $this->get_id()));
+        }
+
+        // Fire post-creation event for listeners (e.g., MDM document push)
+        if (is_numeric($this->get_id()) && $this->get_id() > 0) {
+            $createEvent = new PatientDocumentCreateEvent(
+                (int)$this->get_id(),
+                (int)$patient_id,
+                (int)$category_id,
+                $filename,
+                $mimetype
+            );
+            $this->eventDispatcher->dispatch(
+                $createEvent,
+                PatientDocumentCreateEvent::EVENT_POST_CREATE
+            );
         }
 
         return '';
