@@ -20,10 +20,12 @@ use OpenEMR\FHIR\R4\FHIRElement\FHIRInstant;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRMeta;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRParticipationStatus;
 use OpenEMR\FHIR\R4\FHIRResource\FHIRAppointment\FHIRAppointmentParticipant;
+use OpenEMR\Common\Database\QueryUtils;
+use OpenEMR\Common\Uuid\UuidRegistry;
+use OpenEMR\FHIR\R4\FHIRResource\FHIRDomainResource;
 use OpenEMR\Services\AppointmentService;
 use OpenEMR\Services\FHIR\Traits\BulkExportSupportAllOperationsTrait;
 use OpenEMR\Services\FHIR\Traits\FhirBulkExportDomainResourceTrait;
-use OpenEMR\Services\FHIR\Traits\FhirServiceBaseEmptyTrait;
 use OpenEMR\Services\FHIR\Traits\PatientSearchTrait;
 use OpenEMR\Services\Search\FhirSearchParameterDefinition;
 use OpenEMR\Services\Search\SearchFieldType;
@@ -32,7 +34,6 @@ use OpenEMR\Validators\ProcessingResult;
 
 class FhirAppointmentService extends FhirServiceBase implements IPatientCompartmentResourceService, IFhirExportableResourceService
 {
-    use FhirServiceBaseEmptyTrait;
     use BulkExportSupportAllOperationsTrait;
     use FhirBulkExportDomainResourceTrait;
     use PatientSearchTrait;
@@ -267,6 +268,295 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
     protected function searchForOpenEMRRecords($openEMRSearchParameters, $puuidBind = null): ProcessingResult
     {
         return $this->appointmentService->search($openEMRSearchParameters, true, $puuidBind);
+    }
+
+    /**
+     * Parses a FHIR Appointment Resource, returning the equivalent OpenEMR appointment record.
+     *
+     * @param  FHIRDomainResource $fhirResource The source FHIR resource
+     * @return array a mapped OpenEMR data record (array)
+     */
+    public function parseFhirResource(FHIRDomainResource $fhirResource)
+    {
+        if (!$fhirResource instanceof FHIRAppointment) {
+            throw new \BadMethodCallException("fhir resource must be of type " . FHIRAppointment::class);
+        }
+
+        $data = array();
+
+        // Map FHIR status → OpenEMR pc_apptstatus
+        $status = $fhirResource->getStatus();
+        $statusStr = is_object($status) ? (string)$status : ($status ?? '');
+        if (!empty($statusStr)) {
+            $data['pc_apptstatus'] = $this->mapFhirStatusToOpenEmr($statusStr);
+        }
+
+        // Map appointmentType → pc_catid and pc_title
+        // Handle both FHIRCodeableConcept object and raw array forms
+        $appointmentType = $fhirResource->getAppointmentType();
+        if (!empty($appointmentType)) {
+            $codings = is_array($appointmentType)
+                ? ($appointmentType['coding'] ?? [])
+                : (method_exists($appointmentType, 'getCoding') ? $appointmentType->getCoding() : []);
+            if (!empty($codings)) {
+                $coding = $codings[0];
+                $constantId = is_array($coding) ? ($coding['code'] ?? '') : (string)$coding->getCode();
+                if (!empty($constantId)) {
+                    $catId = $this->resolveCalendarCategoryFromConstantId($constantId);
+                    if ($catId !== null) {
+                        $data['pc_catid'] = $catId;
+                    }
+                }
+                $display = is_array($coding) ? ($coding['display'] ?? '') : (string)$coding->getDisplay();
+                if (!empty($display)) {
+                    $data['pc_title'] = $display;
+                }
+            }
+        }
+
+        // Map start → pc_eventDate + pc_startTime
+        $start = $fhirResource->getStart();
+        $startValue = is_object($start) ? (string)$start : ($start ?? '');
+        if (!empty($startValue)) {
+            $startDateTime = new \DateTime($startValue);
+            $startDateTime->setTimezone(new \DateTimeZone(date_default_timezone_get()));
+            $data['pc_eventDate'] = $startDateTime->format('Y-m-d');
+            $data['pc_startTime'] = $startDateTime->format('H:i');
+        }
+
+        // Map duration (minutesDuration or calculate from start/end)
+        $minutesDuration = $fhirResource->getMinutesDuration();
+        $durationVal = is_object($minutesDuration) ? (int)(string)$minutesDuration : ($minutesDuration ?? 0);
+        $end = $fhirResource->getEnd();
+        $endValue = is_object($end) ? (string)$end : ($end ?? '');
+        if (!empty($durationVal)) {
+            $data['pc_duration'] = (int)$durationVal * 60;
+        } elseif (!empty($startValue) && !empty($endValue)) {
+            $endDateTime = new \DateTime($endValue);
+            $startDT = new \DateTime($startValue);
+            $diff = $startDT->diff($endDateTime);
+            $data['pc_duration'] = ($diff->h * 3600) + ($diff->i * 60) + $diff->s;
+        }
+
+        // Map comment → pc_hometext
+        $comment = $fhirResource->getComment();
+        $commentStr = is_object($comment) ? (string)$comment : ($comment ?? '');
+        if (!empty($commentStr)) {
+            $data['pc_hometext'] = $commentStr;
+        }
+
+        // Parse participants (Patient → pid, Practitioner → pc_aid, Location → pc_facility)
+        // Handle both FHIRAppointmentParticipant objects and raw array forms
+        $participants = $fhirResource->getParticipant();
+        if (!empty($participants)) {
+            foreach ($participants as $participant) {
+                // Extract reference string from either object or array form
+                if (is_array($participant)) {
+                    $actor = $participant['actor'] ?? null;
+                    $reference = is_array($actor) ? ($actor['reference'] ?? '') : '';
+                } else {
+                    $actor = $participant->getActor();
+                    if (empty($actor)) {
+                        continue;
+                    }
+                    $reference = (string)$actor->getReference();
+                }
+                if (empty($reference)) {
+                    continue;
+                }
+
+                $parts = explode('/', $reference);
+                if (count($parts) < 2) {
+                    continue;
+                }
+                // Handle full URLs like "Patient/uuid" or "http://host/fhir/Patient/uuid"
+                $resourceType = $parts[count($parts) - 2];
+                $uuid = $parts[count($parts) - 1];
+
+                switch ($resourceType) {
+                    case 'Patient':
+                        $pid = $this->resolvePatientUuidToPid($uuid);
+                        if ($pid !== null) {
+                            $data['pid'] = $pid;
+                        }
+                        break;
+                    case 'Practitioner':
+                    case 'Person':
+                        $providerId = $this->resolvePractitionerUuidToId($uuid);
+                        if ($providerId !== null) {
+                            $data['pc_aid'] = $providerId;
+                        }
+                        break;
+                    case 'Location':
+                        $facilityId = $this->resolveLocationUuidToFacilityId($uuid);
+                        if ($facilityId !== null) {
+                            $data['pc_facility'] = $facilityId;
+                            if (!isset($data['pc_billing_location'])) {
+                                $data['pc_billing_location'] = $facilityId;
+                            }
+                        }
+                        break;
+                }
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * Inserts an OpenEMR record into the system.
+     *
+     * @param  array $openEmrRecord OpenEMR appointment record
+     * @return ProcessingResult
+     */
+    public function insertOpenEMRRecord($openEmrRecord)
+    {
+        $processingResult = new ProcessingResult();
+
+        if (empty($openEmrRecord['pid'])) {
+            $processingResult->addValidationMessage("participant", "A Patient participant is required");
+            return $processingResult;
+        }
+
+        // Set defaults for required fields that may not have been provided
+        if (empty($openEmrRecord['pc_catid'])) {
+            $openEmrRecord['pc_catid'] = 5; // Office Visit
+        }
+        if (empty($openEmrRecord['pc_title'])) {
+            $openEmrRecord['pc_title'] = 'Office Visit';
+        }
+        if (empty($openEmrRecord['pc_apptstatus'])) {
+            $openEmrRecord['pc_apptstatus'] = '-';
+        }
+        if (!isset($openEmrRecord['pc_duration']) || $openEmrRecord['pc_duration'] === 0) {
+            $openEmrRecord['pc_duration'] = 900; // 15 minutes
+        }
+        if (empty($openEmrRecord['pc_hometext'])) {
+            $openEmrRecord['pc_hometext'] = '';
+        }
+        if (empty($openEmrRecord['pc_facility'])) {
+            // Default to the first active facility
+            $defaultFacility = QueryUtils::fetchSingleValue("SELECT id FROM facility ORDER BY id LIMIT 1", 'id', []);
+            $openEmrRecord['pc_facility'] = $defaultFacility ?? 0;
+        }
+        if (empty($openEmrRecord['pc_billing_location'])) {
+            $openEmrRecord['pc_billing_location'] = $openEmrRecord['pc_facility'];
+        }
+
+        $pid = $openEmrRecord['pid'];
+        $eid = $this->appointmentService->insert($pid, $openEmrRecord);
+
+        if ($eid) {
+            $records = $this->appointmentService->getAppointment($eid);
+            if (!empty($records)) {
+                // Convert raw OpenEMR record to FHIR Appointment
+                $fhirRecord = $this->parseOpenEMRRecord($records[0]);
+                $processingResult->addData($fhirRecord);
+            }
+        } else {
+            $processingResult->setValidationMessages(["insert" => "Failed to insert appointment"]);
+        }
+
+        return $processingResult;
+    }
+
+    /**
+     * Updates an existing OpenEMR record.
+     *
+     * @param  string $fhirResourceId The OpenEMR record's FHIR Resource ID (UUID).
+     * @param  array  $updatedOpenEMRRecord The "updated" OpenEMR record.
+     * @return ProcessingResult
+     */
+    public function updateOpenEMRRecord($fhirResourceId, $updatedOpenEMRRecord)
+    {
+        $processingResult = new ProcessingResult();
+
+        $eid = $this->appointmentService->getAppointmentByUuid($fhirResourceId);
+        if (empty($eid)) {
+            $processingResult->addValidationMessage("uuid", "Appointment not found for UUID " . $fhirResourceId);
+            return $processingResult;
+        }
+
+        return $this->appointmentService->update($eid, $updatedOpenEMRRecord);
+    }
+
+    /**
+     * Maps a FHIR Appointment status to an OpenEMR pc_apptstatus code.
+     */
+    private function mapFhirStatusToOpenEmr($fhirStatus)
+    {
+        $map = [
+            'proposed'   => '-',
+            'pending'    => '^',
+            'fulfilled'  => '>',
+            'booked'     => '*',
+            'cancelled'  => 'x',
+            'noshow'     => '?',
+            'arrived'    => '@',
+            'checked-in' => '<',
+            'waitlist'   => 'CALL',
+        ];
+        return $map[$fhirStatus] ?? '-';
+    }
+
+    /**
+     * Resolves a Patient FHIR UUID to an OpenEMR pid.
+     */
+    private function resolvePatientUuidToPid($uuid)
+    {
+        $uuidBinary = UuidRegistry::uuidToBytes($uuid);
+        if ($uuidBinary === false) {
+            return null;
+        }
+        return QueryUtils::fetchSingleValue(
+            "SELECT pid FROM patient_data WHERE uuid = ?",
+            'pid',
+            [$uuidBinary]
+        );
+    }
+
+    /**
+     * Resolves a Practitioner FHIR UUID to an OpenEMR users.id.
+     */
+    private function resolvePractitionerUuidToId($uuid)
+    {
+        $uuidBinary = UuidRegistry::uuidToBytes($uuid);
+        if ($uuidBinary === false) {
+            return null;
+        }
+        return QueryUtils::fetchSingleValue(
+            "SELECT id FROM users WHERE uuid = ?",
+            'id',
+            [$uuidBinary]
+        );
+    }
+
+    /**
+     * Resolves a Location FHIR UUID to an OpenEMR facility.id.
+     */
+    private function resolveLocationUuidToFacilityId($uuid)
+    {
+        $uuidBinary = UuidRegistry::uuidToBytes($uuid);
+        if ($uuidBinary === false) {
+            return null;
+        }
+        return QueryUtils::fetchSingleValue(
+            "SELECT id FROM facility WHERE uuid = ?",
+            'id',
+            [$uuidBinary]
+        );
+    }
+
+    /**
+     * Resolves a calendar category constant_id to a pc_catid.
+     */
+    private function resolveCalendarCategoryFromConstantId($constantId)
+    {
+        return QueryUtils::fetchSingleValue(
+            "SELECT pc_catid FROM openemr_postcalendar_categories WHERE pc_constant_id = ?",
+            'pc_catid',
+            [$constantId]
+        );
     }
 
     /**

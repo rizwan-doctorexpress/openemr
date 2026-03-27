@@ -1,6 +1,6 @@
 # OpenEMR Custom - Doctors Express
 
-Custom OpenEMR fork with HL7 integration enhancements. Built on top of the [official OpenEMR](https://github.com/openemr/openemr) codebase with custom features for outbound HL7 messaging (ORM^O01 lab orders, MDM^T02 document push).
+Custom OpenEMR fork with HL7 integration enhancements and FHIR API extensions. Built on top of the [official OpenEMR](https://github.com/openemr/openemr) codebase with custom features for outbound HL7 messaging (ORM^O01 lab orders, MDM^T02 document push) and FHIR Appointment CRUD operations.
 
 ---
 
@@ -77,6 +77,51 @@ Automatic outbound document push when files are uploaded to patient records.
 
 See [`MDM_DOCUMENT_PUSH.md`](MDM_DOCUMENT_PUSH.md) for details.
 
+### 3. FHIR Appointment CRUD API
+
+Full FHIR R4 Appointment resource support with Create, Read, Update, and Delete operations. Extends the existing read-only FHIR Appointment endpoint with write capabilities.
+
+**Standard REST API endpoints:**
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/patient/{pid}/appointment` | List appointments |
+| `POST` | `/api/patient/{pid}/appointment` | Create appointment |
+| `PUT` | `/api/patient/{pid}/appointment/{eid}` | Update appointment |
+| `DELETE` | `/api/patient/{pid}/appointment/{eid}` | Delete appointment |
+
+**FHIR R4 API endpoints:**
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/fhir/Appointment` | Search appointments |
+| `GET` | `/fhir/Appointment/{uuid}` | Read single appointment |
+| `POST` | `/fhir/Appointment` | Create appointment (FHIR resource) |
+| `PUT` | `/fhir/Appointment/{uuid}` | Update appointment (FHIR resource) |
+| `DELETE` | `/fhir/Appointment/{uuid}` | Delete appointment |
+
+**FHIR-to-OpenEMR field mapping:**
+
+| FHIR Field | OpenEMR Field | Notes |
+|------------|---------------|-------|
+| `status` | `pc_apptstatus` | booked=confirmed, pending, arrived, etc. |
+| `appointmentType.coding.code` | `pc_catid` | Calendar category constant ID |
+| `start` | `pc_eventDate` + `pc_startTime` | ISO 8601 datetime |
+| `minutesDuration` | `pc_duration` | Converted to seconds |
+| `comment` | `pc_hometext` | Free-text notes |
+| `participant[Patient]` | `pid` | Patient UUID reference |
+| `participant[Practitioner]` | `pc_aid` | Provider UUID reference |
+| `participant[Location]` | `pc_facility` | Facility UUID reference |
+
+**OIE Channel:** `DEV_FHIR_Appointment_CRUD` (port 7069) — proxies FHIR CRUD requests through OIE with OAuth2 authentication.
+
+**Files modified:**
+- `src/Services/AppointmentService.php` — Added `update()` and `getAppointmentByUuid()`
+- `src/Services/FHIR/FhirAppointmentService.php` — Implemented `parseFhirResource()`, `insertOpenEMRRecord()`, `updateOpenEMRRecord()` + UUID resolvers
+- `src/RestControllers/AppointmentRestController.php` — Added `put()` method
+- `src/RestControllers/FHIR/FhirAppointmentRestController.php` — Added `post()`, `patch()`, `delete()` methods
+- `_rest_routes.inc.php` — Registered PUT, POST, PUT, DELETE routes
+
 ---
 
 ## Procedure Provider Configuration
@@ -116,11 +161,14 @@ Go to **Administration > Globals > Documents**:
 ```
 main
  |
- |-- feature/lab-orders-push    <- MLLP/WHTTP protocol for procedure orders
+ |-- feature/lab-orders-push                        <- MLLP/WHTTP protocol for procedure orders
  |       PR #1 -> main
  |
- +-- feature/mdm-document-push  <- Auto-push documents as MDM^T02
-         PR #2 -> main (merge after PR #1)
+ |-- feature/mdm-document-push                      <- Auto-push documents as MDM^T02
+ |       PR #2 -> main
+ |
+ +-- Appointment-fhir-custom-Crud-echelon-244       <- FHIR Appointment CRUD (POST/PUT/DELETE)
+         PR #3 -> main
 ```
 
 | Branch | Description | Documentation |
@@ -128,6 +176,7 @@ main
 | `main` | Clean OpenEMR codebase + setup guide | This README |
 | `feature/lab-orders-push` | MLLP and WHTTP protocol support for HL7 ORM^O01 lab orders | `LAB_ORDERS_PUSH.md` |
 | `feature/mdm-document-push` | Automatic MDM^T02 document push on file upload | `MDM_DOCUMENT_PUSH.md` |
+| `Appointment-fhir-custom-Crud-echelon-244` | FHIR Appointment CRUD API (create, update, delete) | This README (Section 3) |
 
 ---
 
