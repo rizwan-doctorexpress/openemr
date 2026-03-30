@@ -345,6 +345,74 @@ class AppointmentService extends BaseService
     }
 
     /**
+     * Updates an existing appointment record.
+     *
+     * @param  int   $eid  The appointment event ID (pc_eid).
+     * @param  array $data The appointment fields to update.
+     * @return ProcessingResult
+     */
+    public function update($eid, $data)
+    {
+        // Verify appointment exists
+        $existingAppointment = $this->getAppointment($eid);
+        if (empty($existingAppointment)) {
+            $processingResult = new ProcessingResult();
+            $processingResult->addValidationMessage("pc_eid", "Appointment does not exist for eid " . $eid);
+            return $processingResult;
+        }
+
+        // Validate incoming data
+        $validationResult = $this->validate($data);
+        if (!$validationResult->isValid()) {
+            $processingResult = new ProcessingResult();
+            $processingResult->setValidationMessages($validationResult->getMessages());
+            return $processingResult;
+        }
+
+        // Recalculate pc_endTime from pc_startTime + pc_duration (same logic as insert)
+        $startUnixTime = strtotime($data['pc_startTime']);
+        $startTime = date('H:i:s', $startUnixTime);
+
+        $endTimeInterval = new \DateInterval('PT0S');
+        $endTimeInterval->s = $data['pc_duration'];
+        $endTime = (new \DateTime())->setTimestamp($startUnixTime)->add($endTimeInterval);
+
+        $data['pc_startTime'] = $startTime;
+        $data['pc_endTime'] = $endTime->format('H:i:s');
+
+        // Build UPDATE query using BaseService::buildUpdateColumns
+        $query = $this->buildUpdateColumns($data);
+        $sql = "UPDATE " . self::TABLE_NAME . " SET " . $query['set'] . " WHERE pc_eid = ?";
+        $query['bind'][] = $eid;
+
+        sqlStatement($sql, $query['bind']);
+
+        // Return the updated record
+        $processingResult = new ProcessingResult();
+        $updatedRecords = $this->getAppointment($eid);
+        if (!empty($updatedRecords)) {
+            $processingResult->addData($updatedRecords[0]);
+        }
+        return $processingResult;
+    }
+
+    /**
+     * Looks up an appointment by UUID and returns its pc_eid.
+     *
+     * @param  string $uuid The appointment UUID string.
+     * @return int|null The pc_eid, or null if not found.
+     */
+    public function getAppointmentByUuid($uuid)
+    {
+        $uuidBinary = UuidRegistry::uuidToBytes($uuid);
+        return QueryUtils::fetchSingleValue(
+            "SELECT pc_eid FROM " . self::TABLE_NAME . " WHERE uuid = ?",
+            'pc_eid',
+            [$uuidBinary]
+        );
+    }
+
+    /**
      * @param $eid
      * @param $recurr_affect
      * @param $event_selected_date

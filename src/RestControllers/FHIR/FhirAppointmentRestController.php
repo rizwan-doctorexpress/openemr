@@ -12,17 +12,84 @@
 namespace OpenEMR\RestControllers\FHIR;
 
 use OpenEMR\Common\Http\HttpRestRequest;
+use OpenEMR\Common\Logging\SystemLogger;
+use OpenEMR\FHIR\R4\FHIRDomainResource\FHIRAppointment;
 use OpenEMR\FHIR\R4\FHIRResource\FHIRBundle\FHIRBundleEntry;
 use OpenEMR\RestControllers\RestControllerHelper;
+use OpenEMR\Services\AppointmentService;
 use OpenEMR\Services\FHIR\FhirAppointmentService;
 use OpenEMR\Services\FHIR\FhirResourcesService;
+use OpenEMR\Services\FHIR\FhirValidationService;
 
 class FhirAppointmentRestController
 {
+    private $fhirAppointmentService;
+    private $fhirService;
+    private $fhirValidate;
+
     public function __construct(HttpRestRequest $request)
     {
         $this->fhirAppointmentService = new FhirAppointmentService($request->getApiBaseFullUrl());
         $this->fhirService = new FhirResourcesService();
+        $this->fhirValidate = new FhirValidationService();
+    }
+
+    /**
+     * Creates a new FHIR appointment resource
+     * @param $fhirJson The FHIR appointment resource
+     * @returns 201 if the resource is created, 400 if the resource is invalid
+     */
+    public function post($fhirJson)
+    {
+        $fhirValidate = $this->fhirValidate->validate($fhirJson);
+        if (!empty($fhirValidate)) {
+            return RestControllerHelper::responseHandler($fhirValidate, null, 400);
+        }
+
+        $appointmentResource = new FHIRAppointment($fhirJson);
+        $processingResult = $this->fhirAppointmentService->insert($appointmentResource);
+        return RestControllerHelper::handleFhirProcessingResult($processingResult, 201);
+    }
+
+    /**
+     * Updates an existing FHIR appointment resource
+     * @param $fhirId The FHIR appointment resource id (uuid)
+     * @param $fhirJson The updated FHIR appointment resource (complete resource)
+     * @returns 200 if the resource is updated, 400 if the resource is invalid
+     */
+    public function patch($fhirId, $fhirJson)
+    {
+        $fhirValidate = $this->fhirValidate->validate($fhirJson);
+        if (!empty($fhirValidate)) {
+            return RestControllerHelper::responseHandler($fhirValidate, null, 400);
+        }
+
+        $appointmentResource = new FHIRAppointment($fhirJson);
+        $processingResult = $this->fhirAppointmentService->update($fhirId, $appointmentResource);
+        return RestControllerHelper::handleFhirProcessingResult($processingResult, 200);
+    }
+
+    /**
+     * Deletes an existing FHIR appointment resource
+     * @param $fhirId The FHIR appointment resource id (uuid)
+     * @returns 200 if the resource is deleted, 404 if not found, 500 on error
+     */
+    public function delete($fhirId)
+    {
+        $appointmentService = new AppointmentService();
+        $eid = $appointmentService->getAppointmentByUuid($fhirId);
+        if (empty($eid)) {
+            http_response_code(404);
+            return RestControllerHelper::responseHandler(['message' => 'Appointment not found'], null, 404);
+        }
+
+        try {
+            $appointmentService->deleteAppointmentRecord($eid);
+            return RestControllerHelper::responseHandler(['message' => 'Appointment deleted'], null, 200);
+        } catch (\Exception $exception) {
+            (new SystemLogger())->errorLogCaller($exception->getMessage(), ['trace' => $exception->getTraceAsString(), 'fhirId' => $fhirId]);
+            return RestControllerHelper::responseHandler(['message' => 'Failed to delete appointment'], null, 500);
+        }
     }
 
     /**

@@ -5335,6 +5335,14 @@ RestConfig::$ROUTE_MAP = array(
         return $return;
     },
 
+    "PUT /api/patient/:pid/appointment/:eid" => function ($pid, $eid) {
+        RestConfig::authorization_check("patients", "appt");
+        $data = (array)(json_decode(file_get_contents("php://input")));
+        $return = (new AppointmentRestController())->put($pid, $eid, $data);
+        RestConfig::apiLog($return, $data);
+        return $return;
+    },
+
     /**
      *  @OA\Get(
      *      path="/api/patient/{pid}/appointment/{eid}",
@@ -7961,6 +7969,29 @@ RestConfig::$FHIR_ROUTE_MAP = array(
             RestConfig::authorization_check("patients", "appt");
             $return = (new FhirAppointmentRestController($request))->getOne($uuid);
         }
+        RestConfig::apiLog($return);
+        return $return;
+    },
+
+    "POST /fhir/Appointment" => function (HttpRestRequest $request) {
+        RestConfig::authorization_check("patients", "appt");
+        $data = (array)(json_decode(file_get_contents("php://input"), true));
+        $return = (new FhirAppointmentRestController($request))->post($data);
+        RestConfig::apiLog($return, $data);
+        return $return;
+    },
+
+    "PUT /fhir/Appointment/:uuid" => function ($uuid, HttpRestRequest $request) {
+        RestConfig::authorization_check("patients", "appt");
+        $data = (array)(json_decode(file_get_contents("php://input"), true));
+        $return = (new FhirAppointmentRestController($request))->patch($uuid, $data);
+        RestConfig::apiLog($return, $data);
+        return $return;
+    },
+
+    "DELETE /fhir/Appointment/:uuid" => function ($uuid, HttpRestRequest $request) {
+        RestConfig::authorization_check("patients", "appt");
+        $return = (new FhirAppointmentRestController($request))->delete($uuid);
         RestConfig::apiLog($return);
         return $return;
     },
