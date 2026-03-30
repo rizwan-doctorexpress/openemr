@@ -55,6 +55,7 @@ use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Twig\TwigContainer;
 use OpenEMR\Core\Header;
 use OpenEMR\Events\Appointments\AppointmentSetEvent;
+use OpenEMR\Events\Appointments\AppointmentCreatedEvent;
 use OpenEMR\Events\Appointments\AppointmentRenderEvent;
 use OpenEMR\Events\Appointments\AppointmentDialogCloseEvent;
 use OpenEMR\Common\Logging\SystemLogger;
@@ -745,6 +746,16 @@ if (!empty($_POST['form_action']) && ($_POST['form_action'] == "save")) {
         $patientAppointmentSetEvent = new AppointmentSetEvent($_POST);
         $patientAppointmentSetEvent->eid = $e2f;  //setting the appointment id to an object
         $eventDispatcher->dispatch($patientAppointmentSetEvent, AppointmentSetEvent::EVENT_HANDLE, 10);
+
+        // Dispatch AppointmentCreatedEvent for SIU push (multi-provider)
+        if ($e2f > 0 && !empty($GLOBALS['siu_push_enabled'])) {
+            $appointmentService = new \OpenEMR\Services\AppointmentService();
+            $apptData = $appointmentService->getAppointment($e2f);
+            if (!empty($apptData)) {
+                $createdEvent = new AppointmentCreatedEvent($e2f, (int)($_POST['form_pid'] ?? 0), $apptData[0]);
+                $eventDispatcher->dispatch($createdEvent, AppointmentCreatedEvent::EVENT_HANDLE);
+            }
+        }
     } else {
         /* =======================================================
      *                    INSERT NEW EVENT(S)
@@ -755,6 +766,16 @@ if (!empty($_POST['form_action']) && ($_POST['form_action'] == "save")) {
         $patientAppointmentSetEvent = new AppointmentSetEvent($_POST);
         $patientAppointmentSetEvent->eid = $eid;  //setting the appointment id to an object
         $eventDispatcher->dispatch($patientAppointmentSetEvent, AppointmentSetEvent::EVENT_HANDLE, 10);
+
+        // Dispatch AppointmentCreatedEvent for SIU push (single provider)
+        if ($eid > 0 && !empty($GLOBALS['siu_push_enabled'])) {
+            $appointmentService = new \OpenEMR\Services\AppointmentService();
+            $apptData = $appointmentService->getAppointment($eid);
+            if (!empty($apptData)) {
+                $createdEvent = new AppointmentCreatedEvent($eid, (int)($_POST['form_pid'] ?? 0), $apptData[0]);
+                $eventDispatcher->dispatch($createdEvent, AppointmentCreatedEvent::EVENT_HANDLE);
+            }
+        }
     }
 
         // done with EVENT insert/update statements

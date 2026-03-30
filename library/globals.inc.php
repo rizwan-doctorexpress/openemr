@@ -1732,6 +1732,48 @@ $GLOBALS_METADATA = array(
             xl('Comma-separated list of document category IDs that should trigger MDM push. Leave empty to push ALL categories.')
         ),
 
+        'mdm_push_txa2_override' => array(
+            xl('MDM Push TXA-2 Document Type Override'),
+            'text',                           // data type
+            '',                               // default
+            xl('If set, this value will be used as the TXA-2 Document Type in all outgoing MDM^T02 messages, overriding the actual document category name. Leave empty to use the upload category name.')
+        ),
+
+        'mdm_push_template_id' => array(
+            xl('MDM Push Message Template ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('ID of the HL7 message template for MDM^T02 generation. Leave empty to use the default template. Manage templates at Admin > System > HL7 Message Templates.')
+        ),
+
+        'adt_push_enabled' => array(
+            xl('Enable ADT Patient Push'),
+            'bool',                           // data type
+            '0',                              // default
+            xl('When enabled, creating or updating patients triggers ADT HL7 messages (A04/A08) to the configured MLLP endpoint.')
+        ),
+
+        'adt_push_provider_id' => array(
+            xl('ADT Push Procedure Provider ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('Procedure provider ID (ppid) for the ADT push endpoint (e.g., Mirth eCW ADT channel). Configure host:port in Procedures > Providers.')
+        ),
+
+        'siu_push_enabled' => array(
+            xl('Enable SIU Appointment Push'),
+            'bool',                           // data type
+            '0',                              // default
+            xl('When enabled, creating, updating, or cancelling appointments triggers SIU HL7 messages (S12/S13/S15) to the configured MLLP endpoint.')
+        ),
+
+        'siu_push_provider_id' => array(
+            xl('SIU Push Procedure Provider ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('Procedure provider ID (ppid) for the SIU push endpoint (e.g., Mirth eCW SIU channel). Configure host:port in Procedures > Providers.')
+        ),
+
         'generate_doc_thumb' => array(
             xl('Generate thumbnail'),
             'bool',
