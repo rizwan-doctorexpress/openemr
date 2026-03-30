@@ -67,6 +67,21 @@ class PatientService extends BaseService
     {
         parent::__construct($base_table ?? self::TABLE_NAME);
         $this->patientValidator = new PatientValidator();
+
+        // Register ADT push listener once if enabled
+        static $adtListenerRegistered = false;
+        if (!$adtListenerRegistered && !empty($GLOBALS['adt_push_enabled'])) {
+            require_once($GLOBALS['fileroot'] . "/library/adt_push_listener.php");
+            $this->getEventDispatcher()->addListener(
+                PatientCreatedEvent::EVENT_HANDLE,
+                'adt_push_on_patient_created'
+            );
+            $this->getEventDispatcher()->addListener(
+                PatientUpdatedEvent::EVENT_HANDLE,
+                'adt_push_on_patient_updated'
+            );
+            $adtListenerRegistered = true;
+        }
     }
 
     /**

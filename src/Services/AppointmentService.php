@@ -17,6 +17,9 @@ namespace OpenEMR\Services;
 use MongoDB\Driver\Query;
 use OpenEMR\Common\Database\QueryUtils;
 use OpenEMR\Common\Uuid\UuidRegistry;
+use OpenEMR\Events\Appointments\AppointmentCreatedEvent;
+use OpenEMR\Events\Appointments\AppointmentUpdatedEvent;
+use OpenEMR\Events\Appointments\AppointmentDeletedEvent;
 use OpenEMR\Events\Services\ServiceDeleteEvent;
 use OpenEMR\Services\Search\DateSearchField;
 use OpenEMR\Services\Search\FhirSearchWhereClauseBuilder;
@@ -53,6 +56,25 @@ class AppointmentService extends BaseService
         parent::__construct(self::TABLE_NAME);
         UuidRegistry::createMissingUuidsForTables([self::TABLE_NAME, self::PATIENT_TABLE, self::PRACTITIONER_TABLE,
             self::FACILITY_TABLE]);
+
+        // Register SIU push listener once if enabled
+        static $siuListenerRegistered = false;
+        if (!$siuListenerRegistered && !empty($GLOBALS['siu_push_enabled'])) {
+            require_once($GLOBALS['fileroot'] . "/library/siu_push_listener.php");
+            $this->getEventDispatcher()->addListener(
+                AppointmentCreatedEvent::EVENT_HANDLE,
+                'siu_push_on_appointment_created'
+            );
+            $this->getEventDispatcher()->addListener(
+                AppointmentUpdatedEvent::EVENT_HANDLE,
+                'siu_push_on_appointment_updated'
+            );
+            $this->getEventDispatcher()->addListener(
+                AppointmentDeletedEvent::EVENT_HANDLE,
+                'siu_push_on_appointment_deleted'
+            );
+            $siuListenerRegistered = true;
+        }
     }
 
     public function setEncounterService(EncounterService $service)
@@ -341,6 +363,15 @@ class AppointmentService extends BaseService
             )
         );
 
+        // Dispatch AppointmentCreatedEvent after successful insert
+        if ($results) {
+            $appointmentData = $this->getAppointment($results);
+            if (!empty($appointmentData)) {
+                $createdEvent = new AppointmentCreatedEvent($results, $pid, $appointmentData[0]);
+                $this->getEventDispatcher()->dispatch($createdEvent, AppointmentCreatedEvent::EVENT_HANDLE);
+            }
+        }
+
         return $results;
     }
 
@@ -392,6 +423,10 @@ class AppointmentService extends BaseService
         $updatedRecords = $this->getAppointment($eid);
         if (!empty($updatedRecords)) {
             $processingResult->addData($updatedRecords[0]);
+
+            // Dispatch AppointmentUpdatedEvent with before/after data
+            $updatedEvent = new AppointmentUpdatedEvent($eid, $existingAppointment[0], $updatedRecords[0]);
+            $this->getEventDispatcher()->dispatch($updatedEvent, AppointmentUpdatedEvent::EVENT_HANDLE);
         }
         return $processingResult;
     }
@@ -530,11 +565,20 @@ class AppointmentService extends BaseService
 
     public function deleteAppointmentRecord($eid)
     {
+        // Capture appointment data BEFORE deletion for SIU^S15 push
+        $appointmentData = $this->getAppointment($eid);
+
         $servicePreDeleteEvent = new ServiceDeleteEvent($this, $eid);
         $this->getEventDispatcher()->dispatch($servicePreDeleteEvent, ServiceDeleteEvent::EVENT_PRE_DELETE);
         QueryUtils::sqlStatementThrowException("DELETE FROM openemr_postcalendar_events WHERE pc_eid = ?", $eid);
         $servicePostDeleteEvent = new ServiceDeleteEvent($this, $eid);
         $this->getEventDispatcher()->dispatch($servicePostDeleteEvent, ServiceDeleteEvent::EVENT_POST_DELETE);
+
+        // Dispatch AppointmentDeletedEvent with pre-deletion data
+        if (!empty($appointmentData)) {
+            $deletedEvent = new AppointmentDeletedEvent($eid, $appointmentData[0]);
+            $this->getEventDispatcher()->dispatch($deletedEvent, AppointmentDeletedEvent::EVENT_HANDLE);
+        }
     }
 
     /**

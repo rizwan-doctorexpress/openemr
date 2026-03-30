@@ -1,0 +1,202 @@
+<?php
+
+/**
+ * Functions to support HL7 SIU (Scheduling Information Unsolicited) message generation.
+ *
+ * Generates SIU^S12 (New Appointment), SIU^S13 (Rescheduled), and SIU^S15 (Cancelled)
+ * messages when appointments are created, updated, or deleted in OpenEMR, enabling
+ * automatic scheduling push to external systems (e.g., eCW via Mirth) via MLLP.
+ *
+ * @package   OpenEMR
+ * @link      http://www.open-emr.org
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+// Ensure $webserver_root is set (needed by gen_hl7_order.inc.php)
+if (empty($webserver_root)) {
+    $webserver_root = $GLOBALS['webserver_root'] ?? dirname(__DIR__, 2);
+}
+
+// Reuse HL7 helper functions (hl7Text, hl7Date, hl7Time, hl7Sex, hl7Phone, hl7Zip, hl7SSN)
+require_once(__DIR__ . "/gen_hl7_order.inc.php");
+
+/**
+ * Generate an HL7 SIU message by loading appointment data from the database.
+ *
+ * @param  int    $eid         Appointment event ID (pc_eid).
+ * @param  int    $ppid        Procedure provider ID (SIU endpoint configuration).
+ * @param  string $event_type  The SIU event code: 'S12' (New), 'S13' (Reschedule), or 'S15' (Cancel).
+ * @param  string &$out        Container for the generated HL7 text.
+ * @return string              Error text, or empty string if no errors.
+ */
+function gen_hl7_siu($eid, $ppid, $event_type, &$out)
+{
+    // Load appointment + patient + provider + facility + category data via JOIN
+    $row = sqlQuery(
+        "SELECT e.pc_eid, e.pc_pid, e.pc_aid, e.pc_catid, e.pc_eventDate, " .
+        "e.pc_startTime, e.pc_endTime, e.pc_duration, e.pc_apptstatus, " .
+        "e.pc_title, e.pc_hometext, e.pc_facility, " .
+        "pd.pid, pd.fname, pd.lname, pd.mname, pd.DOB, pd.ss, " .
+        "pd.phone_home, pd.phone_biz, pd.sex, pd.street, pd.city, pd.state, pd.postal_code, " .
+        "u.npi AS provider_npi, u.lname AS provider_lname, u.fname AS provider_fname, " .
+        "f.name AS facility_name, " .
+        "cat.pc_catname AS category_name " .
+        "FROM openemr_postcalendar_events e " .
+        "LEFT JOIN patient_data pd ON pd.pid = e.pc_pid " .
+        "LEFT JOIN users u ON u.id = e.pc_aid " .
+        "LEFT JOIN facility f ON f.id = e.pc_facility " .
+        "LEFT JOIN openemr_postcalendar_categories cat ON cat.pc_catid = e.pc_catid " .
+        "WHERE e.pc_eid = ?",
+        array($eid)
+    );
+    if (empty($row)) {
+        return xl('Appointment not found') . ": $eid";
+    }
+
+    return gen_hl7_siu_from_data($row, $ppid, $event_type, $out);
+}
+
+/**
+ * Generate an HL7 SIU message from a pre-loaded appointment data array.
+ *
+ * This function is used by the delete listener when the appointment record
+ * no longer exists in the database (data was captured before deletion).
+ *
+ * @param  array  $row         Appointment data array (includes patient, provider, facility fields).
+ * @param  int    $ppid        Procedure provider ID (SIU endpoint configuration).
+ * @param  string $event_type  The SIU event code: 'S12', 'S13', or 'S15'.
+ * @param  string &$out        Container for the generated HL7 text.
+ * @return string              Error text, or empty string if no errors.
+ */
+function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
+{
+    $d0 = "\r";       // segment terminator
+    $d1 = '|';        // field separator
+    $d2 = '^';        // component separator
+
+    $today = time();
+    $out = '';
+
+    // Load procedure provider (endpoint) configuration
+    $pprow = sqlQuery(
+        "SELECT * FROM procedure_providers WHERE ppid = ?",
+        array($ppid)
+    );
+    if (empty($pprow)) {
+        return xl('Procedure provider not found') . ": $ppid";
+    }
+
+    $pc_eid = $row['pc_eid'] ?? 0;
+    $msgid = 'SIU' . str_pad((string)$pc_eid, 8, "0", STR_PAD_LEFT) . date('His', $today);
+
+    // Calculate start/end datetimes
+    $eventDate = $row['pc_eventDate'] ?? date('Y-m-d');
+    $startTime = $row['pc_startTime'] ?? '00:00:00';
+    $endTime = $row['pc_endTime'] ?? '00:00:00';
+    $start_datetime = date('YmdHis', strtotime($eventDate . ' ' . $startTime));
+    $end_datetime = date('YmdHis', strtotime($eventDate . ' ' . $endTime));
+    $duration_minutes = intval(($row['pc_duration'] ?? 0) / 60);
+
+    // ---- MSH - Message Header ----
+    $out .= "MSH" .
+        $d1 . "$d2~\\&" .                         // MSH-2: Encoding Characters
+        $d1 . $pprow['send_app_id'] .              // MSH-3: Sending Application
+        $d1 . $pprow['send_fac_id'] .              // MSH-4: Sending Facility
+        $d1 . $pprow['recv_app_id'] .              // MSH-5: Receiving Application
+        $d1 . $pprow['recv_fac_id'] .              // MSH-6: Receiving Facility
+        $d1 . date('YmdHis', $today) .             // MSH-7: Date/Time of Message
+        $d1 .                                      // MSH-8: Security
+        $d1 . 'SIU' . $d2 . $event_type .         // MSH-9: Message Type (SIU^S12/S13/S15)
+        $d1 . $msgid .                             // MSH-10: Message Control ID
+        $d1 . $pprow['DorP'] .                     // MSH-11: Processing ID
+        $d1 . '2.3' .                              // MSH-12: Version ID
+        $d0;
+
+    // ---- SCH - Scheduling Activity Information ----
+    $out .= "SCH" .
+        $d1 . $pc_eid .                            // SCH-1: Placer Appointment ID
+        $d1 .                                      // SCH-2: Filler Appointment ID
+        $d1 .                                      // SCH-3: Occurrence Number
+        $d1 .                                      // SCH-4: Placer Group Number
+        $d1 .                                      // SCH-5: Schedule ID
+        $d1 .                                      // SCH-6: Event Reason
+        $d1 . hl7Text($row['pc_hometext'] ?? '') . // SCH-7: Appointment Reason
+        $d1 . ($row['pc_catid'] ?? '') .
+            $d2 . hl7Text($row['category_name'] ?? $row['pc_title'] ?? '') . // SCH-8: Appointment Type
+        $d1 . $duration_minutes . $d2 . 'min' .    // SCH-9: Appointment Duration
+        $d1 . 'min' .                              // SCH-10: Duration Units
+        $d1 . $d2 . $d2 . $duration_minutes .
+            $d2 . $start_datetime .
+            $d2 . $end_datetime .                  // SCH-11: Appointment Timing Quantity
+        $d1 . hl7Text($row['provider_npi'] ?? '') .
+            $d2 . hl7Text($row['provider_lname'] ?? '') .
+            $d2 . hl7Text($row['provider_fname'] ?? '') . // SCH-12: Placer Contact Person
+        $d1 .                                      // SCH-13: Placer Contact Phone Number
+        $d1 .                                      // SCH-14: Placer Contact Address
+        $d1 .                                      // SCH-15: Placer Contact Location
+        $d1 . hl7Text($row['provider_npi'] ?? '') .
+            $d2 . hl7Text($row['provider_lname'] ?? '') .
+            $d2 . hl7Text($row['provider_fname'] ?? '') . // SCH-16: Filler Contact Person
+        $d1 .                                      // SCH-17: Filler Contact Phone Number
+        $d1 .                                      // SCH-18: Filler Contact Address
+        $d1 .                                      // SCH-19: Filler Contact Location
+        $d1 .                                      // SCH-20: Entered By Person
+        $d1 .                                      // SCH-21: Entered By Phone Number
+        $d1 .                                      // SCH-22: Entered By Location
+        $d1 .                                      // SCH-23: Parent Placer Appointment ID
+        $d1 .                                      // SCH-24: Parent Filler Appointment ID
+        $d1 . hl7Text($row['pc_apptstatus'] ?? '') . // SCH-25: Filler Status Code
+        $d0;
+
+    // ---- PID - Patient Identification ----
+    $pid = $row['pid'] ?? $row['pc_pid'] ?? '';
+    $out .= "PID" .
+        $d1 . "1" .                                // PID-1: Set ID
+        $d1 . $pid .                               // PID-2: Patient ID (External)
+        $d1 . $pid .                               // PID-3: Patient ID (Internal)
+        $d1 .                                      // PID-4: Alternate Patient ID
+        $d1 . hl7Text($row['lname'] ?? '') .
+            $d2 . hl7Text($row['fname'] ?? '');     // PID-5: Patient Name
+    if (!empty($row['mname'])) {
+        $out .= $d2 . hl7Text($row['mname']);
+    }
+    $out .=
+        $d1 .                                      // PID-6: Mother's Maiden Name
+        $d1 . hl7Date($row['DOB'] ?? '') .         // PID-7: Date of Birth
+        $d1 . hl7Sex($row['sex'] ?? '') .          // PID-8: Sex
+        $d1 .                                      // PID-9: Patient Alias
+        $d1 .                                      // PID-10: Race
+        $d1 . hl7Text($row['street'] ?? '') .
+            $d2 .
+            $d2 . hl7Text($row['city'] ?? '') .
+            $d2 . hl7Text($row['state'] ?? '') .
+            $d2 . hl7Zip($row['postal_code'] ?? '') . // PID-11: Patient Address
+        $d1 .                                      // PID-12: County Code
+        $d1 . hl7Phone($row['phone_home'] ?? '') . // PID-13: Phone Home
+        $d1 . hl7Phone($row['phone_biz'] ?? '') .  // PID-14: Phone Business
+        $d0;
+
+    // ---- PV1 - Patient Visit (minimal) ----
+    $out .= "PV1" .
+        $d1 . "1" .                                // PV1-1: Set ID
+        $d1 . "O" .                                // PV1-2: Patient Class (O=Outpatient)
+        $d0;
+
+    // ---- AIG - Appointment Information - General Resource (Provider) ----
+    $out .= "AIG" .
+        $d1 . "1" .                                // AIG-1: Set ID
+        $d1 .                                      // AIG-2: Segment Action Code
+        $d1 . hl7Text($row['provider_npi'] ?? '') .
+            $d2 . hl7Text($row['provider_lname'] ?? '') .
+            $d2 . hl7Text($row['provider_fname'] ?? '') . // AIG-3: Resource ID
+        $d0;
+
+    // ---- AIL - Appointment Information - Location Resource ----
+    $out .= "AIL" .
+        $d1 . "1" .                                // AIL-1: Set ID
+        $d1 .                                      // AIL-2: Segment Action Code
+        $d1 . hl7Text($row['facility_name'] ?? '') . // AIL-3: Location Resource ID
+        $d0;
+
+    return '';
+}
