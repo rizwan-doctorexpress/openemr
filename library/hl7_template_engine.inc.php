@@ -48,6 +48,24 @@ function build_mdm_placeholders($pdrow, $pprow, $doc, $urow, $cat_name, $cat_cod
     // Build OBX segment
     $obx_segment = build_mdm_obx_segment($doc);
 
+    // Document filename for TXA-16
+    $doc_filename = $doc->get_name();
+    if (empty($doc_filename)) {
+        // Fallback: construct from document ID + mimetype
+        $ext = 'pdf';
+        $mime = $doc->get_mimetype();
+        if (strpos($mime, 'jpeg') !== false || strpos($mime, 'jpg') !== false) {
+            $ext = 'jpg';
+        } elseif (strpos($mime, 'png') !== false) {
+            $ext = 'png';
+        } elseif (strpos($mime, 'tiff') !== false) {
+            $ext = 'tiff';
+        } elseif (strpos($mime, 'rtf') !== false) {
+            $ext = 'rtf';
+        }
+        $doc_filename = 'DOC-' . $document_id . '.' . $ext;
+    }
+
     return array(
         // Patient
         '{patient.pid}'        => $pdrow['pid'],
@@ -78,6 +96,7 @@ function build_mdm_placeholders($pdrow, $pprow, $doc, $urow, $cat_name, $cat_cod
         '{doc.mimetype}'      => $doc->get_mimetype(),
         '{doc.category_name}' => hl7Text($cat_name),
         '{doc.category_code}' => hl7Text($cat_code),
+        '{doc.filename}'      => hl7Text($doc_filename),
         '{doc.obx_segment}'   => $obx_segment,
 
         // Procedure provider / endpoint
@@ -96,6 +115,13 @@ function build_mdm_placeholders($pdrow, $pprow, $doc, $urow, $cat_name, $cat_cod
 
 /**
  * Build the OBX segment for document content (binary or text).
+ *
+ * ED data type subcomponents (OBX.5):
+ *   1 = Source application / Filename (eCW reads this as the document filename)
+ *   2 = Type of data (e.g., "Application")
+ *   3 = Data subtype (e.g., "PDF")
+ *   4 = Encoding (e.g., "Base64")
+ *   5 = Data (base64-encoded content)
  *
  * @param  Document $doc  Document object.
  * @return string         Complete OBX segment string (without segment terminator).
@@ -118,6 +144,12 @@ function build_mdm_obx_segment($doc)
     // Binary document (PDF, images, etc.)
     $b64data = base64_encode($doc_data);
 
+    // Document filename for OBX.5.1 (required by eCW)
+    $filename = $doc->get_name();
+    if (empty($filename)) {
+        $filename = 'document.pdf';
+    }
+
     $subtype = 'PDF';
     if (strpos($mimetype, 'pdf') !== false) {
         $subtype = 'PDF';
@@ -131,7 +163,7 @@ function build_mdm_obx_segment($doc)
         $subtype = 'RTF';
     }
 
-    return "OBX{$d1}1{$d1}ED{$d1}DOC001{$d2}Document Content{$d1}{$d1}Application{$d2}{$subtype}{$d2}Base64{$d2}{$b64data}";
+    return "OBX{$d1}1{$d1}ED{$d1}DOC001{$d2}Document Content{$d1}{$d1}{$filename}{$d2}Application{$d2}{$subtype}{$d2}Base64{$d2}{$b64data}";
 }
 
 /**
@@ -169,6 +201,7 @@ function build_sample_placeholders()
         '{doc.mimetype}'      => 'application/pdf',
         '{doc.category_name}' => 'Power of Attorney',
         '{doc.category_code}' => 'POA',
+        '{doc.filename}'      => 'patient_document.pdf',
         '{doc.obx_segment}'   => 'OBX|1|ED|DOC001^Document Content||Application^PDF^Base64^JVBERi0xLjQKMS...[SAMPLE DATA TRUNCATED]',
 
         '{pp.send_app_id}' => 'OPENEMR',
@@ -220,6 +253,7 @@ function get_placeholder_reference()
             '{doc.mimetype}'      => 'MIME Type',
             '{doc.category_name}' => 'Category Name (Report Name)',
             '{doc.category_code}' => 'Category Code (Report Code)',
+            '{doc.filename}'      => 'Document Filename (TXA-16)',
             '{doc.obx_segment}'   => 'Full OBX Segment (with document content)',
         ),
         'Endpoint (Procedure Provider)' => array(

@@ -14,7 +14,9 @@ The eCW integration team provided a scope document ("Report Results Integration 
 1. **TXA-2 (Report Code)** — eCW requires a Report Code + Report Name (e.g., `POA^Power of Attorney`), but we were only sending the category name
 2. **TXA-6 (Report/Result Date)** — Required by eCW but was empty in our messages
 3. **TXA-5 (Provider ID/Name)** — Must match providers mapped in eCW's system
-4. **Document Categories** — eCW provided a compendium of 28 document folder names with report codes that must match
+4. **TXA-16 (Document Filename)** — eCW requires a filename for the uploaded document; was empty and caused "Fail to upload file. Filename is empty." error
+5. **OBX.5.1 (Filename in ED segment)** — eCW reads the document filename from the first subcomponent of OBX.5; was missing, causing "Filename is empty" even after TXA-16 was populated
+6. **Document Categories** — eCW provided a compendium of 28 document folder names with report codes that must match
 
 Rather than hardcoding these fixes for eCW alone, we built a template engine so future integrations with other systems won't require code changes.
 
@@ -74,8 +76,12 @@ Rather than hardcoding these fixes for eCW alone, we built a template engine so 
 
 **Document Data** (`doc.*`):
 - `{doc.id}`, `{doc.uuid}`, `{doc.unique_id}`, `{doc.date}`, `{doc.mimetype}`
-- `{doc.category_name}`, `{doc.category_code}`
+- `{doc.category_name}`, `{doc.category_code}`, `{doc.filename}`
 - `{doc.obx_segment}` — Special placeholder that generates the entire OBX segment with document content
+
+| Placeholder | Description |
+|---|---|
+| `{doc.filename}` | Original document filename (e.g., `report.pdf`). Used in **TXA-16** (Unique Document File Name). Falls back to `DOC-<id>.<ext>` if no filename is stored. **Required by eCW** — without it, eCW returns "Fail to upload file. Filename is empty." |
 
 **Endpoint** (`pp.*`):
 - `{pp.send_app_id}`, `{pp.send_fac_id}`, `{pp.recv_app_id}`, `{pp.recv_fac_id}`, `{pp.DorP}`
@@ -90,8 +96,53 @@ MSH|^~\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sy
 EVN|T02|{sys.timestamp}
 PID|1|{patient.pid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}
 PV1|1|O|||||{provider.npi}^{provider.lname}^{provider.fname}
-TXA|1|{doc.category_code}^{doc.category_name}|AP|{doc.date}|{provider.npi}^{provider.lname}^{provider.fname}|{doc.date}||||||{doc.unique_id}|||||AU
+TXA|1|{doc.category_code}^{doc.category_name}|AP|{doc.date}|{provider.npi}^{provider.lname}^{provider.fname}|{doc.date}||||||{doc.unique_id}||||{doc.filename}|AU
 {doc.obx_segment}
+```
+
+### TXA Segment Field Map
+
+| Position | Field Name | Placeholder | Notes |
+|---|---|---|---|
+| TXA-1 | Set ID | `1` (hardcoded) | Always 1 |
+| TXA-2 | Document Type | `{doc.category_code}^{doc.category_name}` | Report Code + Name from category |
+| TXA-3 | Document Content Presentation | `AP` | Always AP |
+| TXA-4 | Activity Date/Time | `{doc.date}` | Document upload timestamp |
+| TXA-5 | Primary Activity Provider | `{provider.npi}^{provider.lname}^{provider.fname}` | Must be mapped in eCW |
+| TXA-6 | Origination Date/Time | `{doc.date}` | Report/Result date — required by eCW |
+| TXA-7 to TXA-11 | (unused) | empty | |
+| TXA-12 | Unique Document Number | `{doc.unique_id}` | Document UUID |
+| TXA-13 to TXA-15 | (unused) | empty | |
+| TXA-16 | Unique Document File Name | `{doc.filename}` | **Required by eCW** — original filename of the uploaded document |
+| TXA-17 | Document Completion Status | `AU` | Authenticated |
+
+### OBX Segment Structure (Encapsulated Data)
+
+The `{doc.obx_segment}` placeholder generates the full OBX segment for binary documents (PDF, images, etc.) using the HL7 **ED (Encapsulated Data)** type.
+
+**Format:**
+```
+OBX|1|ED|DOC001^Document Content||<filename>^Application^<subtype>^Base64^<base64data>
+```
+
+**OBX.5 Subcomponents (ED data type):**
+
+| Position | Field | Value | Notes |
+|---|---|---|---|
+| OBX.5.1 | Source Application / Filename | `report.pdf` | **Required by eCW** — document filename. eCW reads this field to determine the uploaded file's name. Without it, eCW returns "Fail to upload file. Filename is empty." |
+| OBX.5.2 | Type of Data | `Application` | MIME type category |
+| OBX.5.3 | Data Subtype | `PDF`, `JPEG`, `PNG`, `TIFF`, `RTF` | Auto-detected from document MIME type |
+| OBX.5.4 | Encoding | `Base64` | Always Base64 for binary documents |
+| OBX.5.5 | Data | `<base64 content>` | Base64-encoded document content |
+
+**Example resolved OBX segment:**
+```
+OBX|1|ED|DOC001^Document Content||patient_report.pdf^Application^PDF^Base64^JVBERi0xLjQKMS...
+```
+
+For text documents (`text/*` MIME type), the OBX uses the **TX** data type instead of ED:
+```
+OBX|1|TX|DOC001^Document Content||<text content>
 ```
 
 ### Customization Examples
@@ -154,7 +205,7 @@ Per the eCW scope document:
 
 ## Required eCW Fields Checklist
 
-All 10 fields required by eCW are present in the default template:
+All 12 fields required by eCW are present in the default template:
 
 | # | Field | Segment | Status |
 |---|---|---|---|
@@ -166,8 +217,21 @@ All 10 fields required by eCW are present in the default template:
 | 6 | Report/Result Date | TXA.6 | Sent (document date) |
 | 7 | Unique Message ID | MSH.10 | Sent |
 | 8 | Facility ID | MSH.5 | Sent (from procedure provider config) |
-| 9 | Embedded PDF | OBX.5.4 | Sent (Base64) |
+| 9 | Embedded PDF | OBX.5.5 | Sent (Base64-encoded content) |
 | 10 | ED Identifier | OBX.2 | Sent |
+| 11 | Document Filename (TXA) | TXA.16 | Sent (original filename or fallback `DOC-<id>.pdf`) |
+| 12 | Document Filename (OBX) | OBX.5.1 | Sent (original filename in ED first subcomponent — **required by eCW**) |
+
+## Issues Encountered & Fixes
+
+| Issue | Root Cause | Fix |
+|---|---|---|
+| eCW "Fail to upload file. Filename is empty." (OBX) | OBX.5 ED data type was missing the filename in subcomponent 1. Format was `Application^PDF^Base64^<data>` instead of `<filename>^Application^PDF^Base64^<data>` | Added `$doc->get_name()` as OBX.5.1 (first subcomponent) in `build_mdm_obx_segment()`. eCW reads the filename from this position. |
+| eCW "Filename is empty." (TXA-16) | TXA-16 (Unique Document File Name) was empty in the template | Added `{doc.filename}` placeholder resolved from `$doc->get_name()` with fallback to `DOC-<id>.<ext>`. Updated default template to include it in TXA-16. |
+| TXA-2 missing Report Code | Only category name was sent, not the code | Added `{doc.category_code}` and stored eCW report codes in `categories.codes` column |
+| TXA-6 empty | Report/Result Date was not being populated | Added `{doc.date}` to TXA-6 position using `hl7Time($doc->get_date())` |
+| hl7Text() escapes `^` character | Passing `Code^Name` through `hl7Text()` escaped the caret to `\S\` | Output code and name as separate components with literal `^` in template |
+| Provider mismatch | Provider NPI/Name in message must match eCW's Doctor Codes mapping | Coordinated with eCW team to add provider to their MAPPINGS > DOCTOR CODES |
 
 ## Deployment
 
@@ -182,6 +246,18 @@ This single command:
 2. Creates the `hl7_message_templates` table
 3. Seeds the default MDM^T02 template
 
+### Updating Existing Templates
+
+If the migration was already run with an older template (missing `{doc.filename}` in TXA-16), run this SQL to update:
+
+```sql
+UPDATE hl7_message_templates
+SET template_body = REPLACE(template_body, '{doc.unique_id}|||||AU', '{doc.unique_id}||||{doc.filename}|AU')
+WHERE message_type = 'MDM^T02';
+```
+
+Or update via the Admin GUI at **Admin > System > HL7 Message Templates**.
+
 ## Admin GUI Access
 
 **Template Editor:** Admin > System > HL7 Message Templates
@@ -193,6 +269,8 @@ This single command:
 ## Configuration for eCW
 
 1. Ensure the procedure provider has correct MSH fields (Sending/Receiving App and Facility IDs)
-2. Ensure the uploading user has a valid NPI number
-3. Upload documents to eCW-matching category names
+2. Ensure the uploading user has a valid NPI number and is mapped in eCW's **MAPPINGS > DOCTOR CODES**
+3. Upload documents to eCW-matching category names (with report codes in the `codes` column)
 4. Coordinate with eCW team to map provider NPIs and report codes in their compendium
+5. Verify the template includes `{doc.filename}` in TXA-16 — eCW rejects messages without a filename
+6. The OBX segment automatically includes the filename in OBX.5.1 — this is handled in code by `build_mdm_obx_segment()`, not in the template
