@@ -138,7 +138,7 @@ echo "  Table 'hl7_message_templates' ensured.\n";
 // Seed default MDM^T02 template if none exists
 $existing_tpl = sqlQuery("SELECT id FROM hl7_message_templates WHERE message_type = 'MDM^T02' AND is_default = 1");
 if (empty($existing_tpl['id'])) {
-    $default_template = "MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||MDM^T02|{sys.msgid}|{pp.DorP}|2.3\rEVN|T02|{sys.timestamp}\rPID|1|{patient.pid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}\rPV1|1|O|||||{provider.npi}^{provider.lname}^{provider.fname}\rTXA|1|{doc.category_code}^{doc.category_name}|AP|{doc.date}|{provider.npi}^{provider.lname}^{provider.fname}|{doc.date}||||||{doc.unique_id}|||||AU\r{doc.obx_segment}";
+    $default_template = "MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||MDM^T02|{sys.msgid}|{pp.DorP}|2.3\rEVN|T02|{sys.timestamp}\rPID|1|{patient.pid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}\rPV1|1|O|||||{provider.npi}^{provider.lname}^{provider.fname}\rTXA|1|{doc.category_code}^{doc.category_name}|AP|{doc.date}|{provider.npi}^{provider.lname}^{provider.fname}|{doc.date}||||||{doc.unique_id}||||{doc.filename}|AU\r{doc.obx_segment}";
 
     sqlInsert(
         "INSERT INTO hl7_message_templates (template_name, message_type, template_body, description, is_default) VALUES (?, ?, ?, ?, 1)",
