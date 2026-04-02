@@ -30,6 +30,11 @@ function adt_push_on_patient_created(PatientCreatedEvent $event): void
         return;
     }
 
+    // Guard: Prevent re-push of patients that arrived via incoming ADT
+    if (!empty($GLOBALS['_adt_receiving_in_progress'])) {
+        return;
+    }
+
     // Guard: Is a provider configured?
     $ppid = (int)($GLOBALS['adt_push_provider_id'] ?? 0);
     if ($ppid <= 0) {
@@ -110,6 +115,11 @@ function adt_push_on_patient_updated(PatientUpdatedEvent $event): void
 {
     // Guard: Is ADT push enabled?
     if (empty($GLOBALS['adt_push_enabled'])) {
+        return;
+    }
+
+    // Guard: Prevent re-push of patients that arrived via incoming ADT
+    if (!empty($GLOBALS['_adt_receiving_in_progress'])) {
         return;
     }
 

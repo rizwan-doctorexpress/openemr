@@ -19,6 +19,7 @@ services:
     ports:
     - 8300:80
     - 9300:443
+    - 6661:6661
     volumes:
     - ../..:/openemr:ro
     - ../..:/var/www/localhost/htdocs/openemr:rw

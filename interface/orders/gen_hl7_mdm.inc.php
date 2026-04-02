@@ -1,9 +1,12 @@
 <?php
 
 /**
- * Functions to support HL7 MDM^T02 (Medical Document Management) message generation.
+ * Functions to support HL7 MDM (Medical Document Management) message generation.
  *
- * Uses the HL7 Message Template Engine to generate configurable MDM^T02 messages.
+ * Uses the HL7 Message Template Engine to generate configurable MDM messages:
+ *   - MDM^T02: Original document notification (new upload)
+ *   - MDM^T10: Document replacement notification (file replaced)
+ *
  * Templates are managed via Admin > System > HL7 Message Templates.
  *
  * @package   OpenEMR
@@ -20,14 +23,15 @@ if (empty($webserver_root)) {
 require_once(dirname(__DIR__, 2) . "/library/hl7_template_engine.inc.php");
 
 /**
- * Generate an HL7 MDM^T02 message for a patient document.
+ * Generate an HL7 MDM message for a patient document.
  *
  * @param  int    $document_id  Document ID from the documents table.
  * @param  int    $ppid         Procedure provider ID (MDM endpoint configuration).
  * @param  string &$out         Container for the generated HL7 text.
+ * @param  string $message_type HL7 message type: 'MDM^T02' (new) or 'MDM^T10' (replace).
  * @return string               Error text, or empty string if no errors.
  */
-function gen_hl7_mdm($document_id, $ppid, &$out)
+function gen_hl7_mdm($document_id, $ppid, &$out, $message_type = 'MDM^T02')
 {
     $today = time();
     $out = '';
@@ -93,11 +97,15 @@ function gen_hl7_mdm($document_id, $ppid, &$out)
         array($owner_id)
     );
 
-    // Load message template
-    $template_id = (int)($GLOBALS['mdm_push_template_id'] ?? 0);
-    $template = load_mdm_template($template_id);
+    // Load message template (T02 or T10 depending on message type)
+    if ($message_type === 'MDM^T10') {
+        $template_id = (int)($GLOBALS['mdm_push_template_id_t10'] ?? 0);
+    } else {
+        $template_id = (int)($GLOBALS['mdm_push_template_id'] ?? 0);
+    }
+    $template = load_hl7_template($message_type, $template_id);
     if ($template === false) {
-        return xl('No active MDM message template found. Configure one at Admin > System > HL7 Message Templates.');
+        return xl('No active MDM message template found. Configure one at Admin > System > HL7 Message Templates.') . " ($message_type)";
     }
 
     // Build placeholder map and resolve template

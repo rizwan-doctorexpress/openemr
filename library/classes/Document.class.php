@@ -25,6 +25,7 @@ use OpenEMR\Common\Crypto\CryptoGen;
 use OpenEMR\Common\ORDataObject\ORDataObject;
 use OpenEMR\Common\Uuid\UuidRegistry;
 use OpenEMR\Events\PatientDocuments\PatientDocumentCreateEvent;
+use OpenEMR\Events\PatientDocuments\PatientDocumentReplaceEvent;
 use OpenEMR\Events\PatientDocuments\PatientDocumentStoreOffsite;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 
@@ -266,6 +267,10 @@ class Document extends ORDataObject
             $this->eventDispatcher->addListener(
                 PatientDocumentCreateEvent::EVENT_POST_CREATE,
                 'mdm_push_on_document_create'
+            );
+            $this->eventDispatcher->addListener(
+                PatientDocumentReplaceEvent::EVENT_POST_REPLACE,
+                'mdm_push_on_document_replace'
             );
             $mdmListenerRegistered = true;
         }
@@ -1136,6 +1141,99 @@ class Document extends ORDataObject
             $this->eventDispatcher->dispatch(
                 $createEvent,
                 PatientDocumentCreateEvent::EVENT_POST_CREATE
+            );
+        }
+
+        return '';
+    }
+
+    /**
+     * Replace the file content of an existing document, preserving its ID, UUID, and drive_uuid.
+     *
+     * This is used for document replacement workflows (MDM^T10). The same filesystem
+     * path is overwritten so the UUID in TXA-12 stays consistent with the original upload.
+     *
+     * @param  string $data     Raw file content (binary).
+     * @param  string $filename New filename.
+     * @param  string $mimetype New MIME type.
+     * @return string           Empty string on success, error message on failure.
+     */
+    function replaceContent($data, $filename, $mimetype)
+    {
+        if (empty($this->get_id())) {
+            return xl('Document not loaded');
+        }
+
+        $cryptoGen = new CryptoGen();
+
+        if ($this->storagemethod == self::STORAGE_METHOD_COUCHDB) {
+            // CouchDB: update the existing doc
+            if ($GLOBALS['couchdb_encryption']) {
+                $document = $cryptoGen->encryptStandard($data, null, 'database');
+            } else {
+                $document = base64_encode($data);
+            }
+
+            $couch = new CouchDB();
+            $couchdata = ['_id' => $this->couch_docid, '_rev' => $this->couch_revid, 'data' => $document];
+            $resp = $couch->save_doc($couchdata);
+            if (!$resp->id || !$resp->rev) {
+                return xl('CouchDB update failed');
+            }
+            $this->couch_revid = $resp->rev;
+        } else {
+            // Filesystem: overwrite the existing file at the same resolved path
+            $filepath = $this->get_filesystem_filepath();
+            if (empty($filepath) || !file_exists($filepath)) {
+                return xl('Document file not found on disk') . ": " . ($filepath ?? 'null');
+            }
+
+            if ($GLOBALS['drive_encryption']) {
+                $storedData = $cryptoGen->encryptStandard($data, null, 'database');
+            } else {
+                $storedData = $data;
+            }
+
+            if (file_put_contents($filepath, $storedData) === false) {
+                return xl('Failed to write replacement file');
+            }
+        }
+
+        // Update metadata (keep id, uuid, drive_uuid, url, foreign_id unchanged)
+        $this->name = $filename;
+        $this->mimetype = $mimetype;
+        $this->size = strlen($data);
+        $this->hash = hash('sha3-512', $data);
+        $this->date = date("Y-m-d H:i:s");
+
+        if (
+            ($GLOBALS['drive_encryption'] && ($this->storagemethod != 1))
+            || ($GLOBALS['couchdb_encryption'] && ($this->storagemethod == 1))
+        ) {
+            $this->set_encrypted(self::ENCRYPTED_ON);
+        } else {
+            $this->set_encrypted(self::ENCRYPTED_OFF);
+        }
+
+        $this->persist();
+        $this->populate();
+
+        // Fire post-replace event for listeners (e.g., MDM^T10 document push)
+        $patient_id = $this->get_foreign_id();
+        $categories = $this->get_categories();
+        $category_id = !empty($categories) ? (int)$categories[0]['id'] : 0;
+
+        if (is_numeric($this->get_id()) && $this->get_id() > 0) {
+            $replaceEvent = new PatientDocumentReplaceEvent(
+                (int)$this->get_id(),
+                (int)$patient_id,
+                $category_id,
+                $filename,
+                $mimetype
+            );
+            $this->eventDispatcher->dispatch(
+                $replaceEvent,
+                PatientDocumentReplaceEvent::EVENT_POST_REPLACE
             );
         }
 

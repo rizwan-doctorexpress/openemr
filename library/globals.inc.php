@@ -1746,6 +1746,13 @@ $GLOBALS_METADATA = array(
             xl('ID of the HL7 message template for MDM^T02 generation. Leave empty to use the default template. Manage templates at Admin > System > HL7 Message Templates.')
         ),
 
+        'mdm_push_template_id_t10' => array(
+            xl('MDM T10 (Replace) Message Template ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('ID of the HL7 message template for MDM^T10 (document replacement). Leave empty to use the default MDM^T10 template.')
+        ),
+
         'adt_push_enabled' => array(
             xl('Enable ADT Patient Push'),
             'bool',                           // data type
@@ -1772,6 +1779,62 @@ $GLOBALS_METADATA = array(
             'text',                           // data type
             '',                               // default
             xl('Procedure provider ID (ppid) for the SIU push endpoint (e.g., Mirth eCW SIU channel). Configure host:port in Procedures > Providers.')
+        ),
+
+        'dft_push_enabled' => array(
+            xl('Enable DFT^P03 Billing/Charges Push'),
+            'bool',                           // data type
+            '0',                              // default
+            xl('When enabled, adding billing charges via the Fee Sheet triggers a DFT^P03 HL7 message to the configured MLLP endpoint.')
+        ),
+
+        'dft_push_provider_id' => array(
+            xl('DFT Push Procedure Provider ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('Procedure provider ID (ppid) for the DFT push endpoint (e.g., Mirth eCW DFT/Billing channel). Configure host:port in Procedures > Providers.')
+        ),
+
+        'adt_push_template_id' => array(
+            xl('ADT Push Message Template ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('ID of the HL7 message template for ADT generation. Leave empty to use the default template. Manage templates at Admin > System > HL7 Message Templates.')
+        ),
+
+        'siu_push_template_id' => array(
+            xl('SIU Push Message Template ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('ID of the HL7 message template for SIU generation. Leave empty to use the default template. Manage templates at Admin > System > HL7 Message Templates.')
+        ),
+
+        'dft_push_template_id' => array(
+            xl('DFT Push Message Template ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('ID of the HL7 message template for DFT^P03 generation. Leave empty to use the default template. Manage templates at Admin > System > HL7 Message Templates.')
+        ),
+
+        'mllp_listener_enabled' => array(
+            xl('Enable Inbound MLLP Listener'),
+            'bool',                           // data type
+            '0',                              // default
+            xl('Enable the inbound MLLP listener daemon for receiving HL7 messages (ORU, ADT, SIU, DFT, MDM) from external systems.')
+        ),
+
+        'mllp_listener_port' => array(
+            xl('MLLP Listener Port'),
+            'text',                           // data type
+            '6661',                           // default
+            xl('TCP port for the MLLP listener daemon. Default: 6661. Must be exposed in Docker.')
+        ),
+
+        'mllp_listener_allowed_ips' => array(
+            xl('MLLP Allowed Source IPs'),
+            'text',                           // data type
+            '',                               // default
+            xl('Comma-separated list of allowed source IPs (e.g., 172.17.0.1,10.0.0.5). Leave empty to allow all.')
         ),
 
         'generate_doc_thumb' => array(
