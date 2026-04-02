@@ -29,6 +29,24 @@
   return false;
  }
 
+ // Process click on Replace link - triggers hidden file input.
+ function replaceme(docid) {
+  if (!confirm({xlj t='Replace this document file? The original file will be overwritten.'})) {
+      return false;
+  }
+  document.getElementById('replace_file_input').click();
+  return false;
+ }
+
+ // When a replacement file is selected, submit the hidden form.
+ function onReplaceFileSelected() {
+  var fileInput = document.getElementById('replace_file_input');
+  if (fileInput.files.length > 0) {
+      top.restoreSession();
+      document.getElementById('replace_form').submit();
+  }
+ }
+
  // Called by the deleter.php window on a successful delete.
  function imdeleted() {
   top.restoreSession();
@@ -113,8 +131,13 @@ function tagProcedure() {
             <a class="btn btn-primary" href='' onclick='return popoutcontent(this)' title="{xla t='Pop Out Full Screen.'}">{xlt t='Pop Out'}</a>
             <a class="btn btn-primary" href="{$web_path|attr}" title="{xla t='Original file'}" onclick="top.restoreSession()">{xlt t='Download'}</a>
             <a class="btn btn-primary" href='' onclick='return showpnotes({$file->get_id()|attr_js})'>{xlt t='Show Notes'}</a>
+            {$replace_string}
             {$delete_string}
             </span>
+            <form id="replace_form" method="post" enctype="multipart/form-data" action="{$REPLACE_ACTION|attr}" style="display:none;">
+              <input type="hidden" name="process" value="true" />
+              <input type="file" id="replace_file_input" name="replacement_file" onchange="onReplaceFileSelected()" />
+            </form>
             </h4>
             </div>
         </td>

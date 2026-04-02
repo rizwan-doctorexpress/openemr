@@ -63,6 +63,12 @@ $added = 0;
 $updated = 0;
 $skipped = 0;
 
+// Fix AUTO_INCREMENT if it's out of sync (prevents "Duplicate entry '0' for key 'PRIMARY'")
+$maxCatId = sqlQuery("SELECT MAX(id) as max_id FROM categories");
+$nextCatId = (int)($maxCatId['max_id'] ?? 0) + 1;
+sqlStatement("ALTER TABLE categories AUTO_INCREMENT = $nextCatId");
+echo "  AUTO_INCREMENT set to $nextCatId\n\n";
+
 foreach ($ecw_categories as $cat) {
     // Check if category already exists
     $existing = sqlQuery("SELECT id, codes FROM categories WHERE name = ?", [$cat['name']]);
@@ -152,6 +158,82 @@ if (empty($existing_tpl['id'])) {
     echo "  ADDED:   Default MDM^T02 template seeded.\n";
 } else {
     echo "  SKIP:    Default MDM^T02 template already exists (id={$existing_tpl['id']}).\n";
+}
+
+// Seed default MDM^T10 template (document replacement)
+$existing_t10 = sqlQuery("SELECT id FROM hl7_message_templates WHERE message_type = 'MDM^T10' AND is_default = 1");
+if (empty($existing_t10['id'])) {
+    $t10_template = "MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||MDM^T10|{sys.msgid}|{pp.DorP}|2.3\rEVN|T10|{sys.timestamp}\rPID|1|{patient.pid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}\rPV1|1|O|||||{provider.npi}^{provider.lname}^{provider.fname}\rTXA|1|{doc.category_code}^{doc.category_name}|AP|{doc.date}|{provider.npi}^{provider.lname}^{provider.fname}|{doc.date}||||||{doc.unique_id}||||{doc.filename}|AU\r{doc.obx_segment}";
+
+    sqlInsert(
+        "INSERT INTO hl7_message_templates (template_name, message_type, template_body, description, is_default) VALUES (?, ?, ?, ?, 1)",
+        [
+            'Default MDM^T10 (eCW-compatible)',
+            'MDM^T10',
+            $t10_template,
+            'Default template for MDM^T10 document replacement. Same UUID in TXA-12 replaces original T02 document in eCW.'
+        ]
+    );
+    echo "  ADDED:   Default MDM^T10 template seeded.\n";
+} else {
+    echo "  SKIP:    Default MDM^T10 template already exists (id={$existing_t10['id']}).\n";
+}
+
+// Seed default ADT^A04 template
+$existing_adt = sqlQuery("SELECT id FROM hl7_message_templates WHERE message_type = 'ADT^A04' AND is_default = 1");
+if (empty($existing_adt['id'])) {
+    $adt_template = "MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.3\rEVN|{event.type}|{sys.timestamp}\rPID|1|{patient.pid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}|||||{patient.ss}\rPV1|1|O";
+
+    sqlInsert(
+        "INSERT INTO hl7_message_templates (template_name, message_type, template_body, description, is_default) VALUES (?, ?, ?, ?, 1)",
+        [
+            'Default ADT^A04 (eCW-compatible)',
+            'ADT^A04',
+            $adt_template,
+            'Default template for ADT patient demographic push (A04/A08/A11)'
+        ]
+    );
+    echo "  ADDED:   Default ADT^A04 template seeded.\n";
+} else {
+    echo "  SKIP:    Default ADT^A04 template already exists (id={$existing_adt['id']}).\n";
+}
+
+// Seed default SIU^S12 template
+$existing_siu = sqlQuery("SELECT id FROM hl7_message_templates WHERE message_type = 'SIU^S12' AND is_default = 1");
+if (empty($existing_siu['id'])) {
+    $siu_template = "MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||SIU^{event.type}|{sys.msgid}|{pp.DorP}|2.3\rSCH|{appointment.eid}||||||{appointment.reason}|{appointment.category_id}^{appointment.category_name}|{appointment.duration}^min|min|^^{appointment.duration}^{appointment.start_datetime}^{appointment.end_datetime}|{provider.npi}^{provider.lname}^{provider.fname}||||{provider.npi}^{provider.lname}^{provider.fname}|||||||||{appointment.status}\rPID|1|{patient.pid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}\rPV1|1|O\rAIG|1||{provider.npi}^{provider.lname}^{provider.fname}\rAIL|1||{facility.name}";
+
+    sqlInsert(
+        "INSERT INTO hl7_message_templates (template_name, message_type, template_body, description, is_default) VALUES (?, ?, ?, ?, 1)",
+        [
+            'Default SIU^S12 (eCW-compatible)',
+            'SIU^S12',
+            $siu_template,
+            'Default template for SIU appointment scheduling push (S12/S13/S15)'
+        ]
+    );
+    echo "  ADDED:   Default SIU^S12 template seeded.\n";
+} else {
+    echo "  SKIP:    Default SIU^S12 template already exists (id={$existing_siu['id']}).\n";
+}
+
+// Seed default DFT^P03 template
+$existing_dft = sqlQuery("SELECT id FROM hl7_message_templates WHERE message_type = 'DFT^P03' AND is_default = 1");
+if (empty($existing_dft['id'])) {
+    $dft_template = "MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||DFT^P03|{sys.msgid}|{pp.DorP}|2.3\rEVN|P03|{sys.timestamp}\rPID|1|{patient.pid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}|||||{patient.ss}\rPV1|1|O|||||{provider.npi}^{provider.lname}^{provider.fname}|||||||||||{encounter.id}\r{charge.ft1_segments}";
+
+    sqlInsert(
+        "INSERT INTO hl7_message_templates (template_name, message_type, template_body, description, is_default) VALUES (?, ?, ?, ?, 1)",
+        [
+            'Default DFT^P03 (eCW-compatible)',
+            'DFT^P03',
+            $dft_template,
+            'Default template for DFT^P03 billing charge push with FT1 segments'
+        ]
+    );
+    echo "  ADDED:   Default DFT^P03 template seeded.\n";
+} else {
+    echo "  SKIP:    Default DFT^P03 template already exists (id={$existing_dft['id']}).\n";
 }
 
 echo "\n=== All Migrations Complete ===\n";

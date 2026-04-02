@@ -20,6 +20,9 @@ if (empty($webserver_root)) {
 // Reuse HL7 helper functions (hl7Text, hl7Date, hl7Time, hl7Sex, hl7Phone, hl7Zip, hl7SSN)
 require_once(__DIR__ . "/gen_hl7_order.inc.php");
 
+// Template engine for configurable message generation
+require_once(__DIR__ . "/../../library/hl7_template_engine.inc.php");
+
 /**
  * Generate an HL7 SIU message by loading appointment data from the database.
  *
@@ -86,6 +89,15 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
         return xl('Procedure provider not found') . ": $ppid";
     }
 
+    // ---- Template-based generation ----
+    $template_body = load_hl7_template('SIU^' . $event_type, $GLOBALS['siu_push_template_id'] ?? null);
+    if ($template_body !== false) {
+        $placeholders = build_siu_placeholders($row, $pprow, $event_type, $today);
+        $out = resolve_hl7_template($template_body, $placeholders);
+        return '';
+    }
+
+    // ---- Hardcoded fallback (no template found) ----
     $pc_eid = $row['pc_eid'] ?? 0;
     $msgid = 'SIU' . str_pad((string)$pc_eid, 8, "0", STR_PAD_LEFT) . date('His', $today);
 
