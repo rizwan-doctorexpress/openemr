@@ -42,11 +42,10 @@ services:
       OE_PASS: pass
       EASY_DEV_MODE: "yes"
       EASY_DEV_MODE_NEW: "yes"
-      # e2e requires chromium, which alpine isn't giving us in arm
-      # TODO, need to add more granular setting for this to allow other composer developer dependencies, but not e2e
-      DEVELOPER_TOOLS: "no"
+      DEVELOPER_TOOLS: "yes"
       XDEBUG_ON: 1
       XDEBUG_PROFILER_ON: 1
+      # setting xdebug client host for cases where xdebug.discover_client_host fails
       XDEBUG_CLIENT_HOST: host.docker.internal
       GITHUB_COMPOSER_TOKEN: c313de1ed5a00eb6ff9309559ec9ad01fcc553f0
       GITHUB_COMPOSER_TOKEN_ENCODED: ZWU5YWIwZWNiM2ZlN2I4YThlNGQ0ZWZiNjMyNDQ5MjFkZTJhMTY2OQo=
