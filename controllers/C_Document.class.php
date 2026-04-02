@@ -466,6 +466,17 @@ class C_Document extends Controller
                 ")'>" . xlt('Delete') . "</a>";
         }
         $this->assign("delete_string", $delete_string);
+
+        // Replace button (same ACL as delete)
+        $replace_string = '';
+        if (AclMain::aclCheckCore('patients', 'docs_rm')) {
+            $replace_string = "<a href='' class='btn btn-warning' onclick='return replaceme(" . attr_js($d->get_id()) .
+                ")'>" . xlt('Replace') . "</a>";
+        }
+        $this->assign("replace_string", $replace_string);
+        $this->assign("REPLACE_ACTION", $this->_link("replace") .
+            "document_id=" . urlencode($d->get_id()) . "&process=true");
+
         $this->assign("REFRESH_ACTION", $this->_link("list"));
 
         $this->assign("VALIDATE_ACTION", $this->_link("validate") .
@@ -1108,6 +1119,59 @@ class C_Document extends Controller
                 $this->tree->_db->Execute($sql, [$docdate, $issue_id, $document_id]);
             }
             $messages .= xl('Document date and issue updated successfully') . "\n";
+        }
+
+        $this->_state = false;
+        $this->assign("messages", $messages);
+        return $this->view_action($patient_id, $document_id);
+    }
+
+    /**
+     * Process document file replacement.
+     * Replaces the file content while preserving the document ID, UUID, and drive_uuid.
+     * This triggers MDM^T10 push to eCW if MDM push is enabled.
+     */
+    public function replace_action_process(?string $patient_id, $document_id)
+    {
+        if ($_POST['process'] != "true") {
+            return;
+        }
+
+        if (!AclMain::aclCheckCore('patients', 'docs_rm')) {
+            $this->assign("messages", xl('Not authorized to replace documents'));
+            return $this->view_action($patient_id, $document_id);
+        }
+
+        if (empty($_FILES['replacement_file']['name']) || $_FILES['replacement_file']['error'] !== UPLOAD_ERR_OK) {
+            $this->assign("messages", xl('No replacement file uploaded or upload error'));
+            return $this->view_action($patient_id, $document_id);
+        }
+
+        $d = new Document($document_id);
+        if (empty($d->get_id())) {
+            $this->assign("messages", xl('Document not found'));
+            return $this->view_action($patient_id, $document_id);
+        }
+
+        $new_filename = $_FILES['replacement_file']['name'];
+        $new_mimetype = $_FILES['replacement_file']['type'];
+        $tmp_path = $_FILES['replacement_file']['tmp_name'];
+
+        // Read the uploaded file data
+        $data = file_get_contents($tmp_path);
+        if ($data === false) {
+            $this->assign("messages", xl('Failed to read uploaded file'));
+            return $this->view_action($patient_id, $document_id);
+        }
+
+        // Replace document content (preserves UUID/drive_uuid, fires PatientDocumentReplaceEvent)
+        $err = $d->replaceContent($data, $new_filename, $new_mimetype);
+
+        $messages = '';
+        if (!empty($err)) {
+            $messages = xl('Document replacement failed') . ': ' . $err;
+        } else {
+            $messages = xl('Document file replaced successfully.');
         }
 
         $this->_state = false;

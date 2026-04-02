@@ -1,0 +1,804 @@
+<?php
+
+/**
+ * MLLP Inbound Message Handlers
+ *
+ * Handler functions for inbound HL7 messages received via the MLLP listener.
+ * Provides handlers for ADT (patient demographics), SIU (appointments), and
+ * DFT (billing charges). ORU and MDM are handled by the existing
+ * receive_hl7_results.inc.php.
+ *
+ * @package   OpenEMR
+ * @link      http://www.open-emr.org
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+use OpenEMR\Common\Logging\EventAuditLogger;
+use OpenEMR\Common\Uuid\UuidRegistry;
+
+/**
+ * Parse an HL7 message into segments grouped by segment type.
+ *
+ * @param  string $hl7  Raw HL7 message
+ * @return array  ['segments' => ['MSH' => [...], 'PID' => [...], ...], 'd1' => '|', 'd2' => '^']
+ */
+function parse_hl7_segments($hl7)
+{
+    $hl7 = str_replace(["\r\n", "\n"], "\r", $hl7);
+    $d0 = "\r";
+    $d1 = substr($hl7, 3, 1); // field delimiter (|)
+    $d2 = substr($hl7, 4, 1); // component delimiter (^)
+    $d3 = substr($hl7, 5, 1); // repetition delimiter (~)
+    $d4 = substr($hl7, 6, 1); // escape character (\)
+
+    $segs = explode($d0, $hl7);
+    $parsed = [];
+    foreach ($segs as $seg) {
+        if (empty($seg) || $seg === chr(28)) {
+            continue;
+        }
+        $fields = explode($d1, $seg);
+        $seg_type = $fields[0];
+        $parsed[$seg_type][] = $fields;
+    }
+
+    return ['segments' => $parsed, 'd1' => $d1, 'd2' => $d2, 'd3' => $d3, 'd4' => $d4];
+}
+
+/**
+ * Decode HL7 escape sequences in a text field.
+ *
+ * @param  string $s  Raw HL7 field value
+ * @return string     Decoded text
+ */
+function mllp_hl7_decode($s)
+{
+    $s = str_replace('\\S\\', '^', $s);
+    $s = str_replace('\\F\\', '|', $s);
+    $s = str_replace('\\R\\', '~', $s);
+    $s = str_replace('\\T\\', '&', $s);
+    $s = str_replace('\\E\\', '\\', $s);
+    $s = str_replace('\\.br\\', "\n", $s);
+    return trim($s);
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ADT Handler — Patient Registration (A04) / Demographics Update (A08)
+// ══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Process an inbound ADT^A04 or ADT^A08 message.
+ *
+ * A04 = Register a patient (create if new, update if exists)
+ * A08 = Update patient information
+ *
+ * @param  string $hl7  Raw HL7 ADT message
+ * @return string       Empty on success, error message on failure
+ */
+function receive_hl7_adt($hl7)
+{
+    $GLOBALS['_adt_receiving_in_progress'] = true;
+
+    try {
+        $parsed = parse_hl7_segments($hl7);
+        $segments = $parsed['segments'];
+        $d2 = $parsed['d2'];
+
+        // Validate required segments
+        if (empty($segments['MSH']) || empty($segments['PID'])) {
+            return 'ADT message missing required MSH or PID segment';
+        }
+
+        $msh = $segments['MSH'][0];
+        $pid = $segments['PID'][0];
+
+        // Determine event type (A04, A08, etc.)
+        $msg_type = $msh[8] ?? '';
+        $event_type = '';
+        if (!empty($segments['EVN'])) {
+            $event_type = $segments['EVN'][0][1] ?? '';
+        }
+        if (empty($event_type)) {
+            // Extract from MSH-9 (e.g., "ADT^A04" → "A04")
+            $parts = explode($d2, $msg_type);
+            $event_type = $parts[1] ?? 'A04';
+        }
+
+        // Extract patient demographics from PID
+        $patient = extract_pid_demographics($pid, $d2);
+
+        if (empty($patient['lname'])) {
+            return 'ADT message: PID-5 patient name is required';
+        }
+
+        // Try to match existing patient
+        require_once($GLOBALS['srcdir'] . '/../interface/orders/receive_hl7_results.inc.php');
+        $ptarr = [
+            'ss'    => $patient['ss'],
+            'fname' => $patient['fname'],
+            'lname' => $patient['lname'],
+            'DOB'   => $patient['DOB'],
+        ];
+        $match_pid = match_patient($ptarr);
+
+        if ($match_pid > 0) {
+            // Patient found — update demographics
+            $update_fields = [];
+            $update_binds = [];
+            foreach (['fname', 'lname', 'mname', 'DOB', 'sex', 'street', 'city', 'state', 'postal_code', 'phone_home', 'phone_biz', 'ss'] as $field) {
+                if (!empty($patient[$field])) {
+                    $update_fields[] = "$field = ?";
+                    $update_binds[] = $patient[$field];
+                }
+            }
+            if (!empty($update_fields)) {
+                $update_binds[] = $match_pid;
+                sqlStatement(
+                    "UPDATE patient_data SET " . implode(', ', $update_fields) . ", date = NOW() WHERE pid = ?",
+                    $update_binds
+                );
+            }
+
+            EventAuditLogger::instance()->newEvent(
+                "mllp_adt_receive",
+                "system",
+                "",
+                1,
+                "ADT^$event_type received - Updated patient PID: $match_pid ({$patient['lname']}, {$patient['fname']})"
+            );
+        } elseif ($match_pid === 0) {
+            // No match — create new patient
+            $new_pid = create_patient_from_hl7($patient);
+            if ($new_pid <= 0) {
+                return 'ADT: Failed to create patient record';
+            }
+
+            EventAuditLogger::instance()->newEvent(
+                "mllp_adt_receive",
+                "system",
+                "",
+                1,
+                "ADT^$event_type received - Created patient PID: $new_pid ({$patient['lname']}, {$patient['fname']})"
+            );
+        } else {
+            // Ambiguous match (-1) — create anyway with note
+            $new_pid = create_patient_from_hl7($patient);
+            EventAuditLogger::instance()->newEvent(
+                "mllp_adt_receive",
+                "system",
+                "",
+                0,
+                "ADT^$event_type received - Ambiguous match, created new PID: $new_pid ({$patient['lname']}, {$patient['fname']}). Manual review needed."
+            );
+        }
+
+        return '';
+    } finally {
+        $GLOBALS['_adt_receiving_in_progress'] = false;
+    }
+}
+
+/**
+ * Extract patient demographics from a PID segment.
+ *
+ * @param  array  $pid  PID segment fields
+ * @param  string $d2   Component delimiter (^)
+ * @return array        Patient data keyed by OpenEMR field names
+ */
+function extract_pid_demographics($pid, $d2)
+{
+    // PID-3: Patient ID
+    $ext_pid = $pid[3] ?? '';
+
+    // PID-5: Patient Name (lname^fname^mname)
+    $name_parts = explode($d2, $pid[5] ?? '');
+    $lname = mllp_hl7_decode($name_parts[0] ?? '');
+    $fname = mllp_hl7_decode($name_parts[1] ?? '');
+    $mname = mllp_hl7_decode($name_parts[2] ?? '');
+
+    // PID-7: Date of Birth (YYYYMMDD)
+    $dob_raw = $pid[7] ?? '';
+    $dob = '';
+    if (strlen($dob_raw) >= 8) {
+        $dob = substr($dob_raw, 0, 4) . '-' . substr($dob_raw, 4, 2) . '-' . substr($dob_raw, 6, 2);
+    }
+
+    // PID-8: Sex (M/F/U)
+    $sex_raw = strtoupper($pid[8] ?? '');
+    $sex = 'Unassigned';
+    if ($sex_raw === 'M') {
+        $sex = 'Male';
+    } elseif ($sex_raw === 'F') {
+        $sex = 'Female';
+    }
+
+    // PID-11: Address (street^^city^state^zip)
+    $addr_parts = explode($d2, $pid[11] ?? '');
+    $street = mllp_hl7_decode($addr_parts[0] ?? '');
+    $city = mllp_hl7_decode($addr_parts[2] ?? '');
+    $state = mllp_hl7_decode($addr_parts[3] ?? '');
+    $postal_code = mllp_hl7_decode($addr_parts[4] ?? '');
+
+    // PID-13: Home Phone
+    $phone_home = mllp_hl7_decode($pid[13] ?? '');
+
+    // PID-14: Business Phone
+    $phone_biz = mllp_hl7_decode($pid[14] ?? '');
+
+    // PID-19: SSN
+    $ss = mllp_hl7_decode($pid[19] ?? '');
+
+    return [
+        'ext_pid'     => $ext_pid,
+        'fname'       => $fname,
+        'lname'       => $lname,
+        'mname'       => $mname,
+        'DOB'         => $dob,
+        'sex'         => $sex,
+        'street'      => $street,
+        'city'        => $city,
+        'state'       => $state,
+        'postal_code' => $postal_code,
+        'phone_home'  => $phone_home,
+        'phone_biz'   => $phone_biz,
+        'ss'          => $ss,
+    ];
+}
+
+/**
+ * Create a new patient record from HL7 demographics.
+ *
+ * @param  array $patient  Patient data from extract_pid_demographics()
+ * @return int             New patient PID, or 0 on failure
+ */
+function create_patient_from_hl7($patient)
+{
+    // Get next PID
+    $pidrow = sqlQuery("SELECT MAX(pid) + 1 AS next_pid FROM patient_data");
+    $new_pid = max((int)($pidrow['next_pid'] ?? 1), 1);
+
+    $uuid = (new UuidRegistry(['table_name' => 'patient_data']))->createUuid();
+
+    $sql = "INSERT INTO patient_data SET " .
+        "pid = ?, uuid = ?, pubpid = ?, " .
+        "fname = ?, lname = ?, mname = ?, " .
+        "DOB = ?, sex = ?, " .
+        "street = ?, city = ?, state = ?, postal_code = ?, " .
+        "phone_home = ?, phone_biz = ?, ss = ?, " .
+        "date = NOW(), regdate = NOW()";
+
+    sqlInsert($sql, [
+        $new_pid,
+        $uuid,
+        $new_pid,
+        $patient['fname'],
+        $patient['lname'],
+        $patient['mname'],
+        $patient['DOB'],
+        $patient['sex'],
+        $patient['street'],
+        $patient['city'],
+        $patient['state'],
+        $patient['postal_code'],
+        $patient['phone_home'],
+        $patient['phone_biz'],
+        $patient['ss'],
+    ]);
+
+    return $new_pid;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// SIU Handler — Appointment Scheduling (S12/S13/S15)
+// ══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Process an inbound SIU^S12/S13/S15 message.
+ *
+ * S12 = New appointment
+ * S13 = Modify appointment
+ * S15 = Cancel appointment
+ *
+ * @param  string $hl7  Raw HL7 SIU message
+ * @return string       Empty on success, error message on failure
+ */
+function receive_hl7_siu($hl7)
+{
+    $GLOBALS['_siu_receiving_in_progress'] = true;
+
+    try {
+        $parsed = parse_hl7_segments($hl7);
+        $segments = $parsed['segments'];
+        $d2 = $parsed['d2'];
+
+        if (empty($segments['MSH']) || empty($segments['PID'])) {
+            return 'SIU message missing required MSH or PID segment';
+        }
+
+        $msh = $segments['MSH'][0];
+
+        // Determine event type (S12, S13, S15)
+        $msg_type = $msh[8] ?? '';
+        $event_type = '';
+        if (!empty($segments['SCH'])) {
+            // SCH segment present
+        }
+        $parts = explode($d2, $msg_type);
+        $event_type = $parts[1] ?? 'S12';
+
+        // Extract patient from PID
+        $pid_seg = $segments['PID'][0];
+        $patient = extract_pid_demographics($pid_seg, $d2);
+
+        // Match patient
+        require_once($GLOBALS['srcdir'] . '/../interface/orders/receive_hl7_results.inc.php');
+        $ptarr = [
+            'ss'    => $patient['ss'],
+            'fname' => $patient['fname'],
+            'lname' => $patient['lname'],
+            'DOB'   => $patient['DOB'],
+        ];
+        $patient_id = match_patient($ptarr);
+
+        if ($patient_id <= 0) {
+            // Try to match by external PID from PID-3
+            $ext_pid = $pid_seg[3] ?? '';
+            if (!empty($ext_pid)) {
+                $pidrow = sqlQuery("SELECT pid FROM patient_data WHERE pid = ?", [$ext_pid]);
+                if (!empty($pidrow['pid'])) {
+                    $patient_id = (int)$pidrow['pid'];
+                }
+            }
+        }
+
+        if ($patient_id <= 0) {
+            return "SIU: Cannot find matching patient ({$patient['lname']}, {$patient['fname']})";
+        }
+
+        // Extract appointment data from SCH segment
+        $sch = $segments['SCH'][0] ?? null;
+        $ecw_appt_id = '';
+        $reason = '';
+        $duration_sec = 900; // default 15 min
+        $event_date = date('Y-m-d');
+        $start_time = '09:00:00';
+        $end_time = '09:15:00';
+        $appt_status = '-'; // default: pending
+
+        if ($sch) {
+            $ecw_appt_id = $sch[1] ?? '';
+            $reason = mllp_hl7_decode($sch[7] ?? '');
+
+            // SCH-11: Timing (^^duration^start^end)
+            $timing_parts = explode($d2, $sch[11] ?? '');
+            $sch_duration = (int)($timing_parts[2] ?? 15);
+            $duration_sec = $sch_duration * 60;
+            if (!empty($timing_parts[3]) && strlen($timing_parts[3]) >= 8) {
+                $dt = $timing_parts[3];
+                $event_date = substr($dt, 0, 4) . '-' . substr($dt, 4, 2) . '-' . substr($dt, 6, 2);
+                if (strlen($dt) >= 12) {
+                    $start_time = substr($dt, 8, 2) . ':' . substr($dt, 10, 2) . ':00';
+                }
+            }
+            if (!empty($timing_parts[4]) && strlen($timing_parts[4]) >= 12) {
+                $dt2 = $timing_parts[4];
+                $end_time = substr($dt2, 8, 2) . ':' . substr($dt2, 10, 2) . ':00';
+            } else {
+                // Calculate end time from start + duration
+                $end_ts = strtotime($event_date . ' ' . $start_time) + $duration_sec;
+                $end_time = date('H:i:s', $end_ts);
+            }
+
+            // SCH-25: Appointment status
+            if (!empty($sch[25])) {
+                $appt_status = mllp_hl7_decode($sch[25]);
+            }
+        }
+
+        // Match provider from AIG segment (AIG-3: NPI^lname^fname)
+        $provider_id = 0;
+        if (!empty($segments['AIG'])) {
+            $aig = $segments['AIG'][0];
+            $prov_parts = explode($d2, $aig[3] ?? '');
+            $prov_npi = $prov_parts[0] ?? '';
+            if (!empty($prov_npi)) {
+                $provrow = sqlQuery("SELECT id FROM users WHERE npi = ?", [$prov_npi]);
+                if (!empty($provrow['id'])) {
+                    $provider_id = (int)$provrow['id'];
+                }
+            }
+        }
+
+        // Handle based on event type
+        if ($event_type === 'S15') {
+            // Cancel appointment — find by eCW appointment ID stored in pc_hometext prefix
+            return siu_cancel_appointment($ecw_appt_id, $patient_id);
+        } elseif ($event_type === 'S13') {
+            // Modify — try to find and update existing appointment
+            return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status);
+        } else {
+            // S12 — create new appointment
+            return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status);
+        }
+    } finally {
+        $GLOBALS['_siu_receiving_in_progress'] = false;
+    }
+}
+
+/**
+ * Create a new appointment from SIU^S12 data.
+ */
+function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status)
+{
+    $uuid = (new UuidRegistry(['table_name' => 'openemr_postcalendar_events']))->createUuid();
+
+    // Store eCW appointment ID in hometext for cross-reference
+    $hometext = $reason;
+    if (!empty($ecw_appt_id)) {
+        $hometext = "[eCW:$ecw_appt_id] " . $reason;
+    }
+
+    $pc_eid = sqlInsert(
+        "INSERT INTO openemr_postcalendar_events SET " .
+        "uuid = ?, pc_pid = ?, pc_catid = 5, pc_title = 'Office Visit', " .
+        "pc_hometext = ?, pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?, " .
+        "pc_duration = ?, pc_apptstatus = ?, pc_aid = ?, " .
+        "pc_informant = 1, pc_eventstatus = 1, pc_sharing = 1, " .
+        "pc_facility = (SELECT id FROM facility ORDER BY billing_location DESC, id ASC LIMIT 1)",
+        [
+            $uuid, $patient_id, $hometext, $event_date,
+            $start_time, $end_time, $duration_sec,
+            $status, $provider_id
+        ]
+    );
+
+    EventAuditLogger::instance()->newEvent(
+        "mllp_siu_receive",
+        "system",
+        "",
+        1,
+        "SIU^S12 received - Created appointment pc_eid=$pc_eid, patient=$patient_id, date=$event_date $start_time" .
+        (!empty($ecw_appt_id) ? ", eCW ID=$ecw_appt_id" : "")
+    );
+
+    return '';
+}
+
+/**
+ * Update an existing appointment from SIU^S13 data.
+ */
+function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status)
+{
+    $existing = null;
+
+    // Try to find by eCW appointment ID in hometext
+    if (!empty($ecw_appt_id)) {
+        $existing = sqlQuery(
+            "SELECT pc_eid FROM openemr_postcalendar_events WHERE pc_pid = ? AND pc_hometext LIKE ? ORDER BY pc_eid DESC LIMIT 1",
+            [$patient_id, "%[eCW:$ecw_appt_id]%"]
+        );
+    }
+
+    // Fallback: find by patient + date
+    if (empty($existing['pc_eid'])) {
+        $existing = sqlQuery(
+            "SELECT pc_eid FROM openemr_postcalendar_events WHERE pc_pid = ? AND pc_eventDate = ? AND pc_apptstatus != 'x' ORDER BY pc_eid DESC LIMIT 1",
+            [$patient_id, $event_date]
+        );
+    }
+
+    if (empty($existing['pc_eid'])) {
+        // No existing appointment found — create instead
+        return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status);
+    }
+
+    $pc_eid = $existing['pc_eid'];
+    $hometext = $reason;
+    if (!empty($ecw_appt_id)) {
+        $hometext = "[eCW:$ecw_appt_id] " . $reason;
+    }
+
+    sqlStatement(
+        "UPDATE openemr_postcalendar_events SET " .
+        "pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?, pc_duration = ?, " .
+        "pc_hometext = ?, pc_apptstatus = ?, pc_aid = ? " .
+        "WHERE pc_eid = ?",
+        [$event_date, $start_time, $end_time, $duration_sec, $hometext, $status, $provider_id, $pc_eid]
+    );
+
+    EventAuditLogger::instance()->newEvent(
+        "mllp_siu_receive",
+        "system",
+        "",
+        1,
+        "SIU^S13 received - Updated appointment pc_eid=$pc_eid, patient=$patient_id" .
+        (!empty($ecw_appt_id) ? ", eCW ID=$ecw_appt_id" : "")
+    );
+
+    return '';
+}
+
+/**
+ * Cancel an appointment from SIU^S15 data.
+ */
+function siu_cancel_appointment($ecw_appt_id, $patient_id)
+{
+    $existing = null;
+
+    if (!empty($ecw_appt_id)) {
+        $existing = sqlQuery(
+            "SELECT pc_eid FROM openemr_postcalendar_events WHERE pc_pid = ? AND pc_hometext LIKE ? AND pc_apptstatus != 'x' ORDER BY pc_eid DESC LIMIT 1",
+            [$patient_id, "%[eCW:$ecw_appt_id]%"]
+        );
+    }
+
+    if (empty($existing['pc_eid'])) {
+        EventAuditLogger::instance()->newEvent(
+            "mllp_siu_receive",
+            "system",
+            "",
+            0,
+            "SIU^S15 received - No matching appointment to cancel for patient=$patient_id, eCW ID=$ecw_appt_id"
+        );
+        return ''; // Not fatal — appointment may already be cancelled
+    }
+
+    $pc_eid = $existing['pc_eid'];
+    sqlStatement(
+        "UPDATE openemr_postcalendar_events SET pc_apptstatus = 'x' WHERE pc_eid = ?",
+        [$pc_eid]
+    );
+
+    EventAuditLogger::instance()->newEvent(
+        "mllp_siu_receive",
+        "system",
+        "",
+        1,
+        "SIU^S15 received - Cancelled appointment pc_eid=$pc_eid, patient=$patient_id" .
+        (!empty($ecw_appt_id) ? ", eCW ID=$ecw_appt_id" : "")
+    );
+
+    return '';
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// DFT Handler — Billing / Charges (P03)
+// ══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Process an inbound DFT^P03 message.
+ *
+ * @param  string $hl7  Raw HL7 DFT message
+ * @return string       Empty on success, error message on failure
+ */
+function receive_hl7_dft($hl7)
+{
+    $GLOBALS['_dft_receiving_in_progress'] = true;
+
+    try {
+        $parsed = parse_hl7_segments($hl7);
+        $segments = $parsed['segments'];
+        $d2 = $parsed['d2'];
+
+        if (empty($segments['MSH']) || empty($segments['PID'])) {
+            return 'DFT message missing required MSH or PID segment';
+        }
+
+        // Extract patient from PID
+        $pid_seg = $segments['PID'][0];
+        $patient = extract_pid_demographics($pid_seg, $d2);
+
+        // Match patient
+        require_once($GLOBALS['srcdir'] . '/../interface/orders/receive_hl7_results.inc.php');
+        $ptarr = [
+            'ss'    => $patient['ss'],
+            'fname' => $patient['fname'],
+            'lname' => $patient['lname'],
+            'DOB'   => $patient['DOB'],
+        ];
+        $patient_id = match_patient($ptarr);
+
+        if ($patient_id <= 0) {
+            // Try matching by external PID
+            $ext_pid = $pid_seg[3] ?? '';
+            if (!empty($ext_pid)) {
+                $pidrow = sqlQuery("SELECT pid FROM patient_data WHERE pid = ?", [$ext_pid]);
+                if (!empty($pidrow['pid'])) {
+                    $patient_id = (int)$pidrow['pid'];
+                }
+            }
+        }
+
+        if ($patient_id <= 0) {
+            return "DFT: Cannot find matching patient ({$patient['lname']}, {$patient['fname']})";
+        }
+
+        // Get encounter from PV1-19
+        $encounter_id = 0;
+        if (!empty($segments['PV1'])) {
+            $pv1 = $segments['PV1'][0];
+            $encounter_id = (int)($pv1[19] ?? 0);
+        }
+
+        // Match provider from PV1-7 (NPI^lname^fname)
+        $provider_id = 0;
+        if (!empty($segments['PV1'])) {
+            $pv1 = $segments['PV1'][0];
+            $prov_parts = explode($d2, $pv1[7] ?? '');
+            $prov_npi = $prov_parts[0] ?? '';
+            if (!empty($prov_npi)) {
+                $provrow = sqlQuery("SELECT id FROM users WHERE npi = ?", [$prov_npi]);
+                if (!empty($provrow['id'])) {
+                    $provider_id = (int)$provrow['id'];
+                }
+            }
+        }
+
+        // Find or create encounter
+        if ($encounter_id > 0) {
+            $encrow = sqlQuery("SELECT encounter FROM form_encounter WHERE encounter = ? AND pid = ?", [$encounter_id, $patient_id]);
+            if (empty($encrow['encounter'])) {
+                // Encounter doesn't exist — create it
+                $encounter_id = create_encounter_for_dft($patient_id, $provider_id, $encounter_id);
+            }
+        } else {
+            // No encounter specified — create a new one
+            $encounter_id = create_encounter_for_dft($patient_id, $provider_id);
+        }
+
+        if ($encounter_id <= 0) {
+            return 'DFT: Failed to create or find encounter';
+        }
+
+        // Process FT1 segments (billing charges)
+        $ft1_count = 0;
+        if (!empty($segments['FT1'])) {
+            foreach ($segments['FT1'] as $ft1) {
+                $err = process_ft1_charge($ft1, $d2, $patient_id, $encounter_id, $provider_id);
+                if (empty($err)) {
+                    $ft1_count++;
+                }
+            }
+        }
+
+        EventAuditLogger::instance()->newEvent(
+            "mllp_dft_receive",
+            "system",
+            "",
+            1,
+            "DFT^P03 received - Patient=$patient_id, Encounter=$encounter_id, Charges=$ft1_count"
+        );
+
+        return '';
+    } finally {
+        $GLOBALS['_dft_receiving_in_progress'] = false;
+    }
+}
+
+/**
+ * Create an encounter for an inbound DFT charge.
+ *
+ * @param  int      $patient_id   Patient PID
+ * @param  int      $provider_id  Provider users.id
+ * @param  int|null $encounter_id Specific encounter ID to use, or null for auto-generate
+ * @return int                    Encounter ID
+ */
+function create_encounter_for_dft($patient_id, $provider_id, $encounter_id = null)
+{
+    if (empty($encounter_id)) {
+        $max_enc = sqlQuery("SELECT MAX(encounter) + 1 AS next_enc FROM form_encounter");
+        $encounter_id = max((int)($max_enc['next_enc'] ?? 1), 1);
+    }
+
+    $uuid = (new UuidRegistry(['table_name' => 'form_encounter']))->createUuid();
+    $facility_row = sqlQuery("SELECT id FROM facility ORDER BY billing_location DESC, id ASC LIMIT 1");
+    $facility_id = $facility_row['id'] ?? 0;
+
+    sqlInsert(
+        "INSERT INTO form_encounter SET " .
+        "uuid = ?, date = NOW(), reason = 'HL7 DFT Charge', " .
+        "facility = ?, facility_id = ?, sensitivity = 'normal', " .
+        "pc_catid = 5, provider_id = ?, pid = ?, encounter = ?",
+        [$uuid, $facility_id, $facility_id, $provider_id, $patient_id, $encounter_id]
+    );
+
+    // Register in forms table
+    sqlInsert(
+        "INSERT INTO forms SET " .
+        "date = NOW(), encounter = ?, form_name = 'New Patient Encounter', " .
+        "form_id = ?, pid = ?, user = 'system', groupname = 'Default', " .
+        "authorized = 1, formdir = 'newpatient'",
+        [$encounter_id, $encounter_id, $patient_id]
+    );
+
+    return $encounter_id;
+}
+
+/**
+ * Process a single FT1 segment into a billing entry.
+ *
+ * FT1 field layout (HL7 v2.3):
+ *   1 = Set ID
+ *   4 = Transaction Date
+ *   6 = Transaction Type (CG = charge)
+ *   7 = Transaction Code (code^description)
+ *  10 = Transaction Quantity (fee)
+ *  11 = Transaction Amount Extended
+ *  13 = Department Code
+ *  19 = Diagnosis Code
+ *  20 = Performed By (NPI^lname^fname)
+ *  25 = Procedure Code (code^description) — alternate location
+ *
+ * @param  array  $ft1          FT1 segment fields
+ * @param  string $d2           Component delimiter
+ * @param  int    $patient_id   Patient PID
+ * @param  int    $encounter_id Encounter ID
+ * @param  int    $provider_id  Provider users.id
+ * @return string               Empty on success, error on failure
+ */
+function process_ft1_charge($ft1, $d2, $patient_id, $encounter_id, $provider_id)
+{
+    // FT1-7: Transaction Code (code^description)
+    $code_parts = explode($d2, $ft1[7] ?? '');
+    $code = $code_parts[0] ?? '';
+    $code_text = mllp_hl7_decode($code_parts[1] ?? '');
+
+    if (empty($code)) {
+        // Try FT1-25 as alternate code location
+        $code_parts = explode($d2, $ft1[25] ?? '');
+        $code = $code_parts[0] ?? '';
+        $code_text = mllp_hl7_decode($code_parts[1] ?? '');
+    }
+
+    if (empty($code)) {
+        return 'FT1: No procedure code found';
+    }
+
+    // FT1-10: Fee
+    $fee = (float)($ft1[10] ?? 0);
+    if ($fee == 0) {
+        $fee = (float)($ft1[11] ?? 0); // Try extended amount
+    }
+
+    // FT1-8: Units
+    $units = (int)($ft1[8] ?? 1);
+    if ($units < 1) {
+        $units = 1;
+    }
+
+    // FT1-16: Modifier
+    $modifier = mllp_hl7_decode($ft1[16] ?? '');
+
+    // FT1-19 or FT1-25: Diagnosis codes (^-separated)
+    $justify_raw = $ft1[25] ?? $ft1[19] ?? '';
+    $diag_parts = explode($d2, $justify_raw);
+    $justify = '';
+    foreach ($diag_parts as $diag) {
+        $diag = trim($diag);
+        if (!empty($diag) && preg_match('/^[A-Z]\d/', $diag)) {
+            $justify .= $diag . ':';
+        }
+    }
+
+    // Determine code type (CPT4 for 5-digit numeric, HCPCS for alphanumeric)
+    $code_type = 'CPT4';
+    if (preg_match('/^[A-Z]/', $code)) {
+        $code_type = 'HCPCS';
+    }
+
+    // Insert billing entry
+    sqlInsert(
+        "INSERT INTO billing SET " .
+        "date = NOW(), encounter = ?, code_type = ?, code = ?, code_text = ?, " .
+        "pid = ?, authorized = 1, user = 'system', groupname = 'Default', " .
+        "activity = 1, billed = 0, provider_id = ?, " .
+        "modifier = ?, units = ?, fee = ?, justify = ?",
+        [
+            $encounter_id, $code_type, $code, $code_text,
+            $patient_id, $provider_id,
+            $modifier, $units, $fee, $justify
+        ]
+    );
+
+    return '';
+}

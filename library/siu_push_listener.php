@@ -32,6 +32,11 @@ function siu_push_on_appointment_created(AppointmentCreatedEvent $event): void
         return;
     }
 
+    // Guard: Prevent re-push of appointments that arrived via incoming SIU
+    if (!empty($GLOBALS['_siu_receiving_in_progress'])) {
+        return;
+    }
+
     // Guard: Is a provider configured?
     $ppid = (int)($GLOBALS['siu_push_provider_id'] ?? 0);
     if ($ppid <= 0) {
@@ -113,6 +118,11 @@ function siu_push_on_appointment_updated(AppointmentUpdatedEvent $event): void
 {
     // Guard: Is SIU push enabled?
     if (empty($GLOBALS['siu_push_enabled'])) {
+        return;
+    }
+
+    // Guard: Prevent re-push of appointments that arrived via incoming SIU
+    if (!empty($GLOBALS['_siu_receiving_in_progress'])) {
         return;
     }
 
@@ -198,6 +208,11 @@ function siu_push_on_appointment_deleted(AppointmentDeletedEvent $event): void
 {
     // Guard: Is SIU push enabled?
     if (empty($GLOBALS['siu_push_enabled'])) {
+        return;
+    }
+
+    // Guard: Prevent re-push of appointments that arrived via incoming SIU
+    if (!empty($GLOBALS['_siu_receiving_in_progress'])) {
         return;
     }
 
