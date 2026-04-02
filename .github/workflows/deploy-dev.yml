@@ -66,8 +66,8 @@ jobs:
             DEV_DIR="/opt/dev-custom-openemr"
 
             echo "=== Stop Docker containers ==="
-            if [ -f "$DEV_DIR/main/docker/development-easy/docker-compose.dev.yml" ]; then
-              docker compose -f "$DEV_DIR/main/docker/development-easy/docker-compose.dev.yml" -p openemr-dev down || true
+            if [ -f "$DEV_DIR/main/docker/development-easy-arm/docker-compose.dev.yml" ]; then
+              docker compose -f "$DEV_DIR/main/docker/development-easy-arm/docker-compose.dev.yml" -p openemr-dev down || true
             fi
 
             echo "=== Clean existing code in main ==="
@@ -79,7 +79,7 @@ jobs:
 
             echo "=== Start Docker containers ==="
             cd "$DEV_DIR/main"
-            docker compose -f docker/development-easy/docker-compose.dev.yml -p openemr-dev up -d
+            docker compose -f docker/development-easy-arm/docker-compose.dev.yml -p openemr-dev up -d
 
             echo "Dev deployment complete!"
 
