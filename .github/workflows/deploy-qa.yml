@@ -66,8 +66,8 @@ jobs:
             QA_DIR="/opt/qa-custom-openemr"
 
             echo "=== Stop Docker containers ==="
-            if [ -f "$QA_DIR/main/docker/development-easy/docker-compose.qa.yml" ]; then
-              docker compose -f "$QA_DIR/main/docker/development-easy/docker-compose.qa.yml" -p openemr-qa down || true
+            if [ -f "$QA_DIR/main/docker/development-easy-arm/docker-compose.qa.yml" ]; then
+              docker compose -f "$QA_DIR/main/docker/development-easy-arm/docker-compose.qa.yml" -p openemr-qa down || true
             fi
 
             echo "=== Clean existing code in main ==="
@@ -79,7 +79,7 @@ jobs:
 
             echo "=== Start Docker containers ==="
             cd "$QA_DIR/main"
-            docker compose -f docker/development-easy/docker-compose.qa.yml -p openemr-qa up -d
+            docker compose -f docker/development-easy-arm/docker-compose.qa.yml -p openemr-qa up -d
 
             echo "QA deployment complete!"
 
