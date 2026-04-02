@@ -14,6 +14,8 @@
 
 namespace OpenEMR\Billing;
 
+use OpenEMR\Events\Billing\BillingChargeCreatedEvent;
+
 class BillingUtilities
 {
     public const CLAIM_STATUS_CODES_CLP02 = array(
@@ -1465,9 +1467,36 @@ class BillingUtilities
             "modifier, units, fee, ndc_info, justify, notecodes, pricelevel, revenue_code, payer_id) VALUES (" .
             "NOW(), ?, ?, ?, ?, ?, ?, ?, ?,  1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-        return sqlInsert($sql, array($encounter_id, $code_type, $code, $code_text, $pid, $authorized,
+        $billingId = sqlInsert($sql, array($encounter_id, $code_type, $code, $code_text, $pid, $authorized,
             $_SESSION['authUserID'], $_SESSION['authProvider'], $billed, $provider, $modifier, $units, $fee,
             $ndc_info, $justify, $notecodes, $pricelevel, $revenue_code, $payer_id));
+
+        // Dispatch DFT^P03 push event if enabled
+        if (!empty($billingId) && !empty($GLOBALS['dft_push_enabled']) && !empty($GLOBALS['kernel'])) {
+            static $dftListenerRegistered = false;
+            if (!$dftListenerRegistered) {
+                require_once($GLOBALS['fileroot'] . "/library/dft_push_listener.php");
+                $GLOBALS['kernel']->getEventDispatcher()->addListener(
+                    BillingChargeCreatedEvent::EVENT_HANDLE,
+                    'dft_push_on_billing_created'
+                );
+                $dftListenerRegistered = true;
+            }
+            $billingData = [
+                'code_type' => $code_type,
+                'code' => $code,
+                'code_text' => $code_text,
+                'fee' => $fee,
+                'units' => $units,
+                'modifier' => $modifier,
+                'justify' => $justify,
+                'provider_id' => $provider,
+            ];
+            $dftEvent = new BillingChargeCreatedEvent((int)$billingId, (int)$pid, (int)$encounter_id, $billingData);
+            $GLOBALS['kernel']->getEventDispatcher()->dispatch($dftEvent, BillingChargeCreatedEvent::EVENT_HANDLE, 10);
+        }
+
+        return $billingId;
     }
 
     public static function authorizeBilling($id, $authorized = "1")

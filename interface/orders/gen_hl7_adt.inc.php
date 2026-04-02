@@ -20,6 +20,9 @@ if (empty($webserver_root)) {
 // Reuse HL7 helper functions (hl7Text, hl7Date, hl7Time, hl7Sex, hl7Phone, hl7Zip, hl7SSN)
 require_once(__DIR__ . "/gen_hl7_order.inc.php");
 
+// Template engine for configurable message generation
+require_once(__DIR__ . "/../../library/hl7_template_engine.inc.php");
+
 /**
  * Generate an HL7 ADT message for a patient event.
  *
@@ -58,6 +61,15 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         return xl('Procedure provider not found') . ": $ppid";
     }
 
+    // ---- Template-based generation ----
+    $template_body = load_hl7_template('ADT^' . $event_type, $GLOBALS['adt_push_template_id'] ?? null);
+    if ($template_body !== false) {
+        $placeholders = build_adt_placeholders($pdrow, $pprow, $event_type, $today);
+        $out = resolve_hl7_template($template_body, $placeholders);
+        return '';
+    }
+
+    // ---- Hardcoded fallback (no template found) ----
     $msgid = 'ADT' . str_pad((string)$pid, 8, "0", STR_PAD_LEFT) . date('His', $today);
 
     // ---- MSH - Message Header ----

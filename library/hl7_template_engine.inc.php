@@ -180,6 +180,29 @@ function build_sample_placeholders()
         '{sys.timestamp}' => date('YmdHis', $now),
         '{sys.msgid}'     => 'MDM00000099',
         '{sys.date}'      => date('Ymd', $now),
+
+        // Event Data
+        '{event.type}' => 'A04',
+
+        // Appointment Data (SIU)
+        '{appointment.eid}'            => '5001',
+        '{appointment.reason}'         => 'Annual Physical',
+        '{appointment.category_id}'    => '5',
+        '{appointment.category_name}'  => 'Office Visit',
+        '{appointment.duration}'       => '30',
+        '{appointment.start_datetime}' => date('YmdHis', $now),
+        '{appointment.end_datetime}'   => date('YmdHis', $now + 1800),
+        '{appointment.status}'         => '-',
+
+        // Facility Data
+        '{facility.name}' => 'Main Clinic',
+
+        // Encounter Data (DFT)
+        '{encounter.id}'   => '10001',
+        '{encounter.date}' => date('Ymd', $now),
+
+        // Charge Data (DFT)
+        '{charge.ft1_segments}' => 'FT1|1|' . date('Ymd', $now) . '|' . date('Ymd', $now) . '|CG|99213^Office Visit Est||150.00|1|||||||||25|||1234567890^SMITH^JANE|||||Z00.00',
     );
 }
 
@@ -229,6 +252,29 @@ function get_placeholder_reference()
             '{pp.recv_fac_id}' => 'MSH-6: Receiving Facility',
             '{pp.DorP}'        => 'MSH-11: Processing ID (D/P)',
         ),
+        'Event Data' => array(
+            '{event.type}' => 'Event Type Code (e.g., A04, S12, P03)',
+        ),
+        'Appointment Data (SIU)' => array(
+            '{appointment.eid}'            => 'Appointment Event ID',
+            '{appointment.reason}'         => 'Appointment Reason',
+            '{appointment.category_id}'    => 'Category ID',
+            '{appointment.category_name}'  => 'Category Name',
+            '{appointment.duration}'       => 'Duration (minutes)',
+            '{appointment.start_datetime}' => 'Start DateTime (YYYYMMDDHHmmss)',
+            '{appointment.end_datetime}'   => 'End DateTime (YYYYMMDDHHmmss)',
+            '{appointment.status}'         => 'Appointment Status Code',
+        ),
+        'Encounter Data (DFT)' => array(
+            '{encounter.id}'   => 'Encounter ID (Visit Number)',
+            '{encounter.date}' => 'Encounter Date (YYYYMMDD)',
+        ),
+        'Charge Data (DFT)' => array(
+            '{charge.ft1_segments}' => 'All FT1 segments (pre-built charge lines)',
+        ),
+        'Facility Data' => array(
+            '{facility.name}' => 'Facility Name',
+        ),
         'System' => array(
             '{sys.timestamp}' => 'Current Timestamp (YYYYMMDDHHmmss)',
             '{sys.msgid}'     => 'Message Control ID',
@@ -255,12 +301,13 @@ function resolve_hl7_template($template_body, $placeholders)
 }
 
 /**
- * Load the active MDM template from the database.
+ * Load an active HL7 template from the database by message type.
  *
- * @param  int|null $template_id  Specific template ID, or null to use default.
- * @return string|false           Template body, or false if not found.
+ * @param  string   $message_type  HL7 message type (e.g., 'MDM^T02', 'ADT^A04', 'SIU^S12', 'DFT^P03').
+ * @param  int|null $template_id   Specific template ID, or null to use default.
+ * @return string|false            Template body, or false if not found.
  */
-function load_mdm_template($template_id = null)
+function load_hl7_template($message_type, $template_id = null)
 {
     if (!empty($template_id)) {
         $tplrow = sqlQuery(
@@ -272,10 +319,288 @@ function load_mdm_template($template_id = null)
         }
     }
 
-    // Fall back to default template for MDM^T02
+    // Fall back to default template for the given message type
     $tplrow = sqlQuery(
-        "SELECT template_body FROM hl7_message_templates WHERE message_type = 'MDM^T02' AND is_default = 1 AND active = 1"
+        "SELECT template_body FROM hl7_message_templates WHERE message_type = ? AND is_default = 1 AND active = 1",
+        array($message_type)
     );
 
     return $tplrow['template_body'] ?? false;
+}
+
+/**
+ * Load the active MDM template from the database.
+ * Backward-compatible wrapper around load_hl7_template().
+ *
+ * @param  int|null $template_id  Specific template ID, or null to use default.
+ * @return string|false           Template body, or false if not found.
+ */
+function load_mdm_template($template_id = null)
+{
+    return load_hl7_template('MDM^T02', $template_id);
+}
+
+/**
+ * Build the placeholder map for an ADT message.
+ *
+ * @param  array  $pdrow       Patient data row from patient_data table.
+ * @param  array  $pprow       Procedure provider row.
+ * @param  string $event_type  ADT event code (A04, A08, A11).
+ * @param  int    $today       Unix timestamp for the message.
+ * @return array               Associative array of {placeholder} => resolved value.
+ */
+function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
+{
+    $msgid = 'ADT' . str_pad((string)($pdrow['pid'] ?? '0'), 8, "0", STR_PAD_LEFT) . date('His', $today);
+
+    return array(
+        // Patient
+        '{patient.pid}'        => $pdrow['pid'],
+        '{patient.pubpid}'     => $pdrow['pubpid'] ?? $pdrow['pid'],
+        '{patient.fname}'      => hl7Text($pdrow['fname'] ?? ''),
+        '{patient.lname}'      => hl7Text($pdrow['lname'] ?? ''),
+        '{patient.mname}'      => hl7Text($pdrow['mname'] ?? ''),
+        '{patient.dob}'        => hl7Date($pdrow['DOB'] ?? ''),
+        '{patient.sex}'        => hl7Sex($pdrow['sex'] ?? ''),
+        '{patient.street}'     => hl7Text($pdrow['street'] ?? ''),
+        '{patient.city}'       => hl7Text($pdrow['city'] ?? ''),
+        '{patient.state}'      => hl7Text($pdrow['state'] ?? ''),
+        '{patient.zip}'        => hl7Zip($pdrow['postal_code'] ?? ''),
+        '{patient.phone_home}' => hl7Phone($pdrow['phone_home'] ?? ''),
+        '{patient.phone_biz}'  => hl7Phone($pdrow['phone_biz'] ?? ''),
+        '{patient.ss}'         => hl7SSN($pdrow['ss'] ?? ''),
+
+        // Event
+        '{event.type}' => $event_type,
+
+        // Procedure provider / endpoint
+        '{pp.send_app_id}' => $pprow['send_app_id'] ?? '',
+        '{pp.send_fac_id}' => $pprow['send_fac_id'] ?? '',
+        '{pp.recv_app_id}' => $pprow['recv_app_id'] ?? '',
+        '{pp.recv_fac_id}' => $pprow['recv_fac_id'] ?? '',
+        '{pp.DorP}'        => $pprow['DorP'] ?? 'P',
+
+        // System
+        '{sys.timestamp}' => date('YmdHis', $today),
+        '{sys.msgid}'     => $msgid,
+        '{sys.date}'      => date('Ymd', $today),
+    );
+}
+
+/**
+ * Build the placeholder map for an SIU message.
+ *
+ * @param  array  $row         Appointment data row (includes patient, provider, facility fields from JOIN).
+ * @param  array  $pprow       Procedure provider row.
+ * @param  string $event_type  SIU event code (S12, S13, S15).
+ * @param  int    $today       Unix timestamp for the message.
+ * @return array               Associative array of {placeholder} => resolved value.
+ */
+function build_siu_placeholders($row, $pprow, $event_type, $today)
+{
+    $pc_eid = $row['pc_eid'] ?? 0;
+    $msgid = 'SIU' . str_pad((string)$pc_eid, 8, "0", STR_PAD_LEFT) . date('His', $today);
+
+    // Calculate start/end datetimes
+    $eventDate = $row['pc_eventDate'] ?? date('Y-m-d');
+    $startTime = $row['pc_startTime'] ?? '00:00:00';
+    $endTime = $row['pc_endTime'] ?? '00:00:00';
+    $start_datetime = date('YmdHis', strtotime($eventDate . ' ' . $startTime));
+    $end_datetime = date('YmdHis', strtotime($eventDate . ' ' . $endTime));
+    $duration_minutes = intval(($row['pc_duration'] ?? 0) / 60);
+
+    $pid = $row['pid'] ?? $row['pc_pid'] ?? '';
+
+    return array(
+        // Patient
+        '{patient.pid}'        => $pid,
+        '{patient.pubpid}'     => $pid,
+        '{patient.fname}'      => hl7Text($row['fname'] ?? ''),
+        '{patient.lname}'      => hl7Text($row['lname'] ?? ''),
+        '{patient.mname}'      => hl7Text($row['mname'] ?? ''),
+        '{patient.dob}'        => hl7Date($row['DOB'] ?? ''),
+        '{patient.sex}'        => hl7Sex($row['sex'] ?? ''),
+        '{patient.street}'     => hl7Text($row['street'] ?? ''),
+        '{patient.city}'       => hl7Text($row['city'] ?? ''),
+        '{patient.state}'      => hl7Text($row['state'] ?? ''),
+        '{patient.zip}'        => hl7Zip($row['postal_code'] ?? ''),
+        '{patient.phone_home}' => hl7Phone($row['phone_home'] ?? ''),
+        '{patient.phone_biz}'  => hl7Phone($row['phone_biz'] ?? ''),
+        '{patient.ss}'         => hl7SSN($row['ss'] ?? ''),
+
+        // Provider
+        '{provider.npi}'   => hl7Text($row['provider_npi'] ?? ''),
+        '{provider.fname}' => hl7Text($row['provider_fname'] ?? ''),
+        '{provider.lname}' => hl7Text($row['provider_lname'] ?? ''),
+
+        // Event
+        '{event.type}' => $event_type,
+
+        // Appointment
+        '{appointment.eid}'            => $pc_eid,
+        '{appointment.reason}'         => hl7Text($row['pc_hometext'] ?? ''),
+        '{appointment.category_id}'    => $row['pc_catid'] ?? '',
+        '{appointment.category_name}'  => hl7Text($row['category_name'] ?? $row['pc_title'] ?? ''),
+        '{appointment.duration}'       => $duration_minutes,
+        '{appointment.start_datetime}' => $start_datetime,
+        '{appointment.end_datetime}'   => $end_datetime,
+        '{appointment.status}'         => hl7Text($row['pc_apptstatus'] ?? ''),
+
+        // Facility
+        '{facility.name}' => hl7Text($row['facility_name'] ?? ''),
+
+        // Procedure provider / endpoint
+        '{pp.send_app_id}' => $pprow['send_app_id'] ?? '',
+        '{pp.send_fac_id}' => $pprow['send_fac_id'] ?? '',
+        '{pp.recv_app_id}' => $pprow['recv_app_id'] ?? '',
+        '{pp.recv_fac_id}' => $pprow['recv_fac_id'] ?? '',
+        '{pp.DorP}'        => $pprow['DorP'] ?? 'P',
+
+        // System
+        '{sys.timestamp}' => date('YmdHis', $today),
+        '{sys.msgid}'     => $msgid,
+        '{sys.date}'      => date('Ymd', $today),
+    );
+}
+
+/**
+ * Build FT1 segments for DFT messages.
+ *
+ * @param  array  $charges        Array of billing charge rows.
+ * @param  string $encounter_date Encounter date (Y-m-d format).
+ * @param  array  $urow           Provider row (npi, lname, fname).
+ * @return string                 All FT1 lines joined by \r (no trailing \r).
+ */
+function build_dft_ft1_segments($charges, $encounter_date, $urow)
+{
+    $d1 = '|';
+    $d2 = '^';
+    $ft1_lines = array();
+    $setId = 0;
+
+    foreach ($charges as $charge) {
+        $setId++;
+
+        $svc_date = hl7Date($encounter_date);
+        $posting_date = hl7Date($charge['date'] ?? $encounter_date);
+        $code = hl7Text($charge['code'] ?? '');
+        $code_text = hl7Text($charge['code_text'] ?? '');
+        $fee = number_format((float)($charge['fee'] ?? 0), 2, '.', '');
+        $units = (int)($charge['units'] ?? 1);
+        if ($units < 1) {
+            $units = 1;
+        }
+        $modifier = hl7Text($charge['modifier'] ?? '');
+
+        // Diagnosis codes (justify field contains colon-separated ICD codes)
+        $justify_raw = $charge['justify'] ?? '';
+        $diag_codes = array();
+        if (!empty($justify_raw)) {
+            $parts = explode(':', $justify_raw);
+            foreach ($parts as $part) {
+                $part = trim($part);
+                if (!empty($part) && !preg_match('/^ICD\d+$/i', $part)) {
+                    $diag_codes[] = hl7Text($part);
+                }
+            }
+        }
+        $diag_str = implode($d2, $diag_codes);
+
+        $ft1_lines[] = "FT1" .
+            $d1 . $setId .
+            $d1 . $svc_date .
+            $d1 . $posting_date .
+            $d1 . "CG" .
+            $d1 . $code . $d2 . $code_text .
+            $d1 .
+            $d1 . $fee .
+            $d1 . $units .
+            $d1 .
+            $d1 .
+            $d1 .
+            $d1 .
+            $d1 .
+            $d1 .
+            $d1 .
+            $d1 . $modifier .
+            $d1 .
+            $d1 .
+            $d1 .
+            $d1 . hl7Text($urow['npi'] ?? '') .
+                $d2 . hl7Text($urow['lname'] ?? '') .
+                $d2 . hl7Text($urow['fname'] ?? '') .
+            $d1 .
+            $d1 .
+            $d1 .
+            $d1 .
+            $d1 . $diag_str;
+    }
+
+    return implode("\r", $ft1_lines);
+}
+
+/**
+ * Build the placeholder map for a DFT^P03 message.
+ *
+ * @param  array  $pdrow   Patient data row from patient_data table.
+ * @param  array  $pprow   Procedure provider row.
+ * @param  array  $encrow  Encounter row (encounter, date, provider_id).
+ * @param  array  $urow    Provider row (npi, lname, fname).
+ * @param  array  $charges Array of billing charge rows.
+ * @param  int    $today   Unix timestamp for the message.
+ * @return array           Associative array of {placeholder} => resolved value.
+ */
+function build_dft_placeholders($pdrow, $pprow, $encrow, $urow, $charges, $today)
+{
+    $encounter_id = $encrow['encounter'] ?? 0;
+    $msgid = 'DFT' . str_pad((string)$encounter_id, 8, "0", STR_PAD_LEFT) . date('His', $today);
+    $encounter_date = $encrow['date'] ?? date('Y-m-d');
+
+    // Build FT1 segments
+    $ft1_segments = build_dft_ft1_segments($charges, $encounter_date, $urow);
+
+    return array(
+        // Patient
+        '{patient.pid}'        => $pdrow['pid'],
+        '{patient.pubpid}'     => $pdrow['pubpid'] ?? $pdrow['pid'],
+        '{patient.fname}'      => hl7Text($pdrow['fname'] ?? ''),
+        '{patient.lname}'      => hl7Text($pdrow['lname'] ?? ''),
+        '{patient.mname}'      => hl7Text($pdrow['mname'] ?? ''),
+        '{patient.dob}'        => hl7Date($pdrow['DOB'] ?? ''),
+        '{patient.sex}'        => hl7Sex($pdrow['sex'] ?? ''),
+        '{patient.street}'     => hl7Text($pdrow['street'] ?? ''),
+        '{patient.city}'       => hl7Text($pdrow['city'] ?? ''),
+        '{patient.state}'      => hl7Text($pdrow['state'] ?? ''),
+        '{patient.zip}'        => hl7Zip($pdrow['postal_code'] ?? ''),
+        '{patient.phone_home}' => hl7Phone($pdrow['phone_home'] ?? ''),
+        '{patient.phone_biz}'  => hl7Phone($pdrow['phone_biz'] ?? ''),
+        '{patient.ss}'         => hl7SSN($pdrow['ss'] ?? ''),
+
+        // Provider
+        '{provider.npi}'   => hl7Text($urow['npi'] ?? ''),
+        '{provider.fname}' => hl7Text($urow['fname'] ?? ''),
+        '{provider.lname}' => hl7Text($urow['lname'] ?? ''),
+
+        // Event
+        '{event.type}' => 'P03',
+
+        // Encounter
+        '{encounter.id}'   => $encounter_id,
+        '{encounter.date}' => hl7Date($encounter_date),
+
+        // Charges (pre-built FT1 segments)
+        '{charge.ft1_segments}' => $ft1_segments,
+
+        // Procedure provider / endpoint
+        '{pp.send_app_id}' => $pprow['send_app_id'] ?? '',
+        '{pp.send_fac_id}' => $pprow['send_fac_id'] ?? '',
+        '{pp.recv_app_id}' => $pprow['recv_app_id'] ?? '',
+        '{pp.recv_fac_id}' => $pprow['recv_fac_id'] ?? '',
+        '{pp.DorP}'        => $pprow['DorP'] ?? 'P',
+
+        // System
+        '{sys.timestamp}' => date('YmdHis', $today),
+        '{sys.msgid}'     => $msgid,
+        '{sys.date}'      => date('Ymd', $today),
+    );
 }
