@@ -80,8 +80,8 @@ services:
     restart: always
     image: couchdb
     ports:
-    - 5986:5984
-    - 6986:6984
+    - 5990:5984
+    - 6990:6984
     volumes:
     - ../library/couchdb-config-ssl-cert-keys/local.ini:/opt/couchdb/etc/local.ini:rw
     - ../library/couchdb-config-ssl-cert-keys/easy/ca.pem:/etc/ssl/ca.pem:ro
