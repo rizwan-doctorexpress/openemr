@@ -17,6 +17,7 @@ use OpenEMR\FHIR\R4\FHIRDomainResource\FHIRLocation;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRContactPoint;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRId;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRMeta;
+use OpenEMR\Services\FacilityService;
 use OpenEMR\Services\FHIR\Traits\BulkExportSupportAllOperationsTrait;
 use OpenEMR\Services\FHIR\Traits\FhirBulkExportDomainResourceTrait;
 use OpenEMR\Services\LocationService;
@@ -28,9 +29,11 @@ use OpenEMR\Services\Search\SearchModifier;
 use OpenEMR\Services\Search\ServiceField;
 use OpenEMR\Services\Search\TokenSearchField;
 use OpenEMR\Services\Search\TokenSearchValue;
+use OpenEMR\Common\Uuid\UuidMapping;
+use OpenEMR\Common\Uuid\UuidRegistry;
 use OpenEMR\Validators\ProcessingResult;
 
-class FhirLocationService extends FhirServiceBase implements IFhirExportableResourceService, IResourceUSCIGProfileService
+class FhirLocationService extends FhirServiceBase implements IFhirExportableResourceService, IResourceUSCIGProfileService, IResourceCreatableService, IResourceUpdateableService
 {
     use BulkExportSupportAllOperationsTrait;
     use FhirBulkExportDomainResourceTrait;
@@ -39,6 +42,11 @@ class FhirLocationService extends FhirServiceBase implements IFhirExportableReso
      * @var LocationService
      */
     private $locationService;
+
+    /**
+     * @var FacilityService
+     */
+    private $facilityService;
 
     /**
      * The patient uuid bound in the current request
@@ -50,6 +58,7 @@ class FhirLocationService extends FhirServiceBase implements IFhirExportableReso
     {
         parent::__construct();
         $this->locationService = new LocationService();
+        $this->facilityService = new FacilityService();
     }
 
     /**
@@ -206,24 +215,118 @@ class FhirLocationService extends FhirServiceBase implements IFhirExportableReso
             $patientFacilityType->addChild($facilityType);
             $patientFacilityType->addChild($patientType);
             $openEMRSearchParameters['patient-facility-type'] = $patientFacilityType;
+        } else {
+            // For non-patient-bound requests, only return facility-type locations
+            // This excludes patient home addresses and user/clinician home addresses
+            $openEMRSearchParameters['type'] = new TokenSearchField('type', [new TokenSearchValue(LocationService::TYPE_FACILITY)]);
         }
         return $this->locationService->getAll($openEMRSearchParameters, false);
     }
 
     public function parseFhirResource($fhirResource = array())
     {
-        // TODO: If Required in Future
+        $data = array();
+
+        if (isset($fhirResource['name'])) {
+            $data['name'] = $fhirResource['name'];
+        }
+
+        if (isset($fhirResource['description'])) {
+            $data['extra_validation'] = $fhirResource['description'];
+        }
+
+        // Parse identifiers (NPI)
+        $identifiers = $fhirResource['identifier'] ?? [];
+        foreach ($identifiers as $identifier) {
+            $system = $identifier['system'] ?? '';
+            $value = $identifier['value'] ?? '';
+            if ($system === 'http://hl7.org/fhir/sid/us-npi' || stripos($system, 'npi') !== false) {
+                $data['facility_npi'] = $value;
+            }
+        }
+
+        // Parse address
+        $address = $fhirResource['address'] ?? null;
+        if ($address) {
+            if (is_array($address)) {
+                $data['street'] = implode("\n", $address['line'] ?? []);
+                $data['city'] = $address['city'] ?? '';
+                $data['state'] = $address['state'] ?? '';
+                $data['postal_code'] = $address['postalCode'] ?? '';
+                $data['country_code'] = $address['country'] ?? '';
+            }
+        }
+
+        // Parse telecom
+        $telecoms = $fhirResource['telecom'] ?? [];
+        foreach ($telecoms as $telecom) {
+            $system = $telecom['system'] ?? '';
+            $value = $telecom['value'] ?? '';
+            switch ($system) {
+                case 'phone':
+                    $data['phone'] = $value;
+                    break;
+                case 'fax':
+                    $data['fax'] = $value;
+                    break;
+                case 'email':
+                    $data['email'] = $value;
+                    break;
+                case 'url':
+                case 'website':
+                    $data['website'] = $value;
+                    break;
+            }
+        }
+
+        return $data;
     }
 
     public function insertOpenEMRRecord($openEmrRecord)
     {
-        // TODO: If Required in Future
+        return $this->facilityService->insert($openEmrRecord);
     }
 
     public function updateOpenEMRRecord($fhirResourceId, $updatedOpenEMRRecord)
     {
-        // TODO: If Required in Future
+        return $this->facilityService->update($fhirResourceId, $updatedOpenEMRRecord);
     }
+
+    /**
+     * Inserts a FHIR Location resource as a facility.
+     */
+    public function insert($fhirResource): ProcessingResult
+    {
+        if (!($fhirResource instanceof FHIRLocation)) {
+            throw new \BadMethodCallException("fhir resource must be of type " . FHIRLocation::class);
+        }
+        $openEmrRecord = $this->parseFhirResource($fhirResource->jsonSerialize());
+        return $this->insertOpenEMRRecord($openEmrRecord);
+    }
+
+    /**
+     * Updates a FHIR Location resource (facility).
+     * Resolves the Location UUID (from uuid_mapping) to the facility table UUID.
+     */
+    public function update($fhirResourceId, $fhirResource): ProcessingResult
+    {
+        if (!($fhirResource instanceof FHIRLocation)) {
+            throw new \BadMethodCallException("fhir resource must be of type " . FHIRLocation::class);
+        }
+
+        // Resolve Location UUID to facility table UUID via uuid_mapping
+        $mapping = UuidMapping::getMappingForUUID($fhirResourceId);
+        if (!empty($mapping) && !empty($mapping['target_uuid'])) {
+            $facilityUuid = UuidRegistry::uuidToString($mapping['target_uuid']);
+        } else {
+            // Fallback: try using the ID directly (might already be a facility UUID)
+            $facilityUuid = $fhirResourceId;
+        }
+
+        $openEmrRecord = $this->parseFhirResource($fhirResource->jsonSerialize());
+        return $this->updateOpenEMRRecord($facilityUuid, $openEmrRecord);
+    }
+
     public function createProvenanceResource($dataRecord = array(), $encode = false)
     {
         // TODO: If Required in Future

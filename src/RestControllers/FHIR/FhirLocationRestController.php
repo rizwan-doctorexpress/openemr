@@ -12,8 +12,10 @@
 
 namespace OpenEMR\RestControllers\FHIR;
 
+use OpenEMR\FHIR\R4\FHIRDomainResource\FHIRLocation;
 use OpenEMR\Services\FHIR\FhirLocationService;
 use OpenEMR\Services\FHIR\FhirResourcesService;
+use OpenEMR\Services\FHIR\FhirValidationService;
 use OpenEMR\RestControllers\RestControllerHelper;
 use OpenEMR\FHIR\R4\FHIRResource\FHIRBundle\FHIRBundleEntry;
 
@@ -29,10 +31,13 @@ class FhirLocationRestController
      */
     private $fhirService;
 
+    private $fhirValidationService;
+
     public function __construct()
     {
         $this->fhirLocationService = new FhirLocationService();
         $this->fhirService = new FhirResourcesService();
+        $this->fhirValidationService = new FhirValidationService();
     }
 
     /**
@@ -65,5 +70,40 @@ class FhirLocationRestController
         $bundleSearchResult = $this->fhirService->createBundle('Location', $bundleEntries, false);
         $searchResponseBody = RestControllerHelper::responseHandler($bundleSearchResult, null, 200);
         return $searchResponseBody;
+    }
+
+    /**
+     * Creates a new FHIR Location (facility) resource
+     * @param $fhirJson The FHIR Location resource
+     * @returns 201 if the resource is created, 400 if the resource is invalid
+     */
+    public function post($fhirJson)
+    {
+        $fhirValidation = $this->fhirValidationService->validate($fhirJson);
+        if (!empty($fhirValidation)) {
+            return RestControllerHelper::responseHandler($fhirValidation, null, 400);
+        }
+
+        $location = new FHIRLocation($fhirJson);
+        $processingResult = $this->fhirLocationService->insert($location);
+        return RestControllerHelper::handleFhirProcessingResult($processingResult, 201);
+    }
+
+    /**
+     * Updates an existing FHIR Location (facility) resource
+     * @param $fhirId The FHIR Location resource id (uuid)
+     * @param $fhirJson The updated FHIR Location resource
+     * @returns 200 if the resource is updated, 400 if the resource is invalid
+     */
+    public function patch($fhirId, $fhirJson)
+    {
+        $fhirValidation = $this->fhirValidationService->validate($fhirJson);
+        if (!empty($fhirValidation)) {
+            return RestControllerHelper::responseHandler($fhirValidation, null, 400);
+        }
+
+        $location = new FHIRLocation($fhirJson);
+        $processingResult = $this->fhirLocationService->update($fhirId, $location);
+        return RestControllerHelper::handleFhirProcessingResult($processingResult, 200);
     }
 }
