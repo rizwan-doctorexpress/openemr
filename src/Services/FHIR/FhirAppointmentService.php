@@ -12,10 +12,17 @@
 namespace OpenEMR\Services\FHIR;
 
 use OpenEMR\FHIR\R4\FHIRDomainResource\FHIRAppointment;
+use OpenEMR\FHIR\R4\FHIRDomainResource\FHIRLocation;
+use OpenEMR\FHIR\R4\FHIRDomainResource\FHIRPatient;
+use OpenEMR\FHIR\R4\FHIRDomainResource\FHIRPractitioner;
+use OpenEMR\FHIR\R4\FHIRElement\FHIRAddress;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRAppointmentStatus;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRCodeableConcept;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRCoding;
+use OpenEMR\FHIR\R4\FHIRElement\FHIRContactPoint;
+use OpenEMR\FHIR\R4\FHIRElement\FHIRHumanName;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRId;
+use OpenEMR\FHIR\R4\FHIRElement\FHIRIdentifier;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRInstant;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRMeta;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRParticipationStatus;
@@ -177,11 +184,95 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
                     ]
             ]);
             $patient->addType($participantType);
-            $patient->setActor(UtilsService::createRelativeReference('Patient', $dataRecord['puuid']));
+
+            // Build display name for the patient actor reference
+            $patientDisplayName = trim(($dataRecord['fname'] ?? '') . ' ' . ($dataRecord['lname'] ?? ''));
+            $patientRef = UtilsService::createRelativeReference('Patient', $dataRecord['puuid']);
+            if (!empty($patientDisplayName)) {
+                $patientRef->setDisplay($patientDisplayName);
+            }
+            $patient->setActor($patientRef);
+
             $status = new FHIRParticipationStatus();
             $status->setValue('accepted'); // we don't really track any other field right now in FHIR
             $patient->setStatus($status);
             $appt->addParticipant($patient);
+
+            // Add contained Patient resource with full demographics
+            $containedPatient = new FHIRPatient();
+            $containedPatientId = new FHIRId();
+            $containedPatientId->setValue($dataRecord['puuid']);
+            $containedPatient->setId($containedPatientId);
+
+            // Name (given, middle, family)
+            $humanName = new FHIRHumanName();
+            if (!empty($dataRecord['lname'])) {
+                $humanName->setFamily($dataRecord['lname']);
+            }
+            if (!empty($dataRecord['fname'])) {
+                $humanName->addGiven($dataRecord['fname']);
+            }
+            if (!empty($dataRecord['mname'])) {
+                $humanName->addGiven($dataRecord['mname']);
+            }
+            $containedPatient->addName($humanName);
+
+            // Date of birth
+            if (!empty($dataRecord['DOB'])) {
+                $containedPatient->setBirthDate($dataRecord['DOB']);
+            }
+
+            // Gender
+            if (!empty($dataRecord['sex'])) {
+                $genderMap = ['Male' => 'male', 'Female' => 'female', 'Other' => 'other'];
+                $containedPatient->setGender($genderMap[$dataRecord['sex']] ?? 'unknown');
+            }
+
+            // Telecom (phone, cell, email)
+            if (!empty($dataRecord['phone_home'])) {
+                $phoneHome = new FHIRContactPoint();
+                $phoneHome->setSystem('phone');
+                $phoneHome->setUse('home');
+                $phoneHome->setValue($dataRecord['phone_home']);
+                $containedPatient->addTelecom($phoneHome);
+            }
+            if (!empty($dataRecord['phone_cell'])) {
+                $phoneCell = new FHIRContactPoint();
+                $phoneCell->setSystem('phone');
+                $phoneCell->setUse('mobile');
+                $phoneCell->setValue($dataRecord['phone_cell']);
+                $containedPatient->addTelecom($phoneCell);
+            }
+            if (!empty($dataRecord['patient_email'])) {
+                $emailContact = new FHIRContactPoint();
+                $emailContact->setSystem('email');
+                $emailContact->setValue($dataRecord['patient_email']);
+                $containedPatient->addTelecom($emailContact);
+            }
+
+            // Address
+            if (!empty($dataRecord['patient_street']) || !empty($dataRecord['patient_city'])) {
+                $patientAddress = new FHIRAddress();
+                $patientAddress->setUse('home');
+                if (!empty($dataRecord['patient_street'])) {
+                    $patientAddress->addLine($dataRecord['patient_street']);
+                }
+                if (!empty($dataRecord['patient_city'])) {
+                    $patientAddress->setCity($dataRecord['patient_city']);
+                }
+                if (!empty($dataRecord['patient_state'])) {
+                    $patientAddress->setState($dataRecord['patient_state']);
+                }
+                if (!empty($dataRecord['patient_postal_code'])) {
+                    $patientAddress->setPostalCode($dataRecord['patient_postal_code']);
+                }
+                if (!empty($dataRecord['patient_country_code'])) {
+                    $patientAddress->setCountry($dataRecord['patient_country_code']);
+                }
+                $containedPatient->addAddress($patientAddress);
+            }
+
+            $appt->addContained($containedPatient);
         }
 
         // now provider
@@ -196,16 +287,116 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
                     ]
             ]);
             $provider->addType($providerType);
+
+            // Build display name for the provider actor reference
+            $providerDisplayName = trim(($dataRecord['provider_fname'] ?? '') . ' ' . ($dataRecord['provider_lname'] ?? ''));
+
             // we can only provide the provider if they have an NPI, otherwise they are a person
             if (!empty($dataRecord['pce_aid_npi'])) {
-                $provider->setActor(UtilsService::createRelativeReference('Practitioner', $dataRecord['pce_aid_uuid']));
+                $providerRef = UtilsService::createRelativeReference('Practitioner', $dataRecord['pce_aid_uuid']);
+                if (!empty($providerDisplayName)) {
+                    $providerRef->setDisplay($providerDisplayName);
+                }
+                $provider->setActor($providerRef);
             } else {
-                $provider->setActor(UtilsService::createRelativeReference('Person', $dataRecord['pce_aid_uuid']));
+                $providerRef = UtilsService::createRelativeReference('Person', $dataRecord['pce_aid_uuid']);
+                if (!empty($providerDisplayName)) {
+                    $providerRef->setDisplay($providerDisplayName);
+                }
+                $provider->setActor($providerRef);
             }
             $status = new FHIRParticipationStatus();
             $status->setValue('accepted'); // we don't really track any other field right now in FHIR
             $provider->setStatus($status);
             $appt->addParticipant($provider);
+
+            // Add contained Practitioner resource with full details
+            $containedPractitioner = new FHIRPractitioner();
+            $containedPractitionerId = new FHIRId();
+            $containedPractitionerId->setValue($dataRecord['pce_aid_uuid']);
+            $containedPractitioner->setId($containedPractitionerId);
+
+            // Name (given, middle, family)
+            $practitionerName = new FHIRHumanName();
+            if (!empty($dataRecord['provider_lname'])) {
+                $practitionerName->setFamily($dataRecord['provider_lname']);
+            }
+            if (!empty($dataRecord['provider_fname'])) {
+                $practitionerName->addGiven($dataRecord['provider_fname']);
+            }
+            if (!empty($dataRecord['provider_mname'])) {
+                $practitionerName->addGiven($dataRecord['provider_mname']);
+            }
+            $containedPractitioner->addName($practitionerName);
+
+            // NPI identifier
+            if (!empty($dataRecord['pce_aid_npi'])) {
+                $npiIdentifier = new FHIRIdentifier();
+                $npiIdentifier->setSystem('http://hl7.org/fhir/sid/us-npi');
+                $npiIdentifier->setValue($dataRecord['pce_aid_npi']);
+                $containedPractitioner->addIdentifier($npiIdentifier);
+            }
+
+            // Taxonomy identifier
+            if (!empty($dataRecord['provider_taxonomy'])) {
+                $taxonomyIdentifier = new FHIRIdentifier();
+                $taxonomyIdentifier->setSystem('http://nucc.org/provider-taxonomy');
+                $taxonomyIdentifier->setValue($dataRecord['provider_taxonomy']);
+                $containedPractitioner->addIdentifier($taxonomyIdentifier);
+            }
+
+            // Specialty as qualification
+            if (!empty($dataRecord['provider_specialty'])) {
+                $qualificationCode = new FHIRCodeableConcept();
+                $specialtyCoding = new FHIRCoding();
+                $specialtyCoding->setDisplay($dataRecord['provider_specialty']);
+                $qualificationCode->addCoding($specialtyCoding);
+                $containedPractitioner->addQualification(['code' => $qualificationCode]);
+            }
+
+            // Telecom (phone, cell, email)
+            if (!empty($dataRecord['provider_phone'])) {
+                $provPhone = new FHIRContactPoint();
+                $provPhone->setSystem('phone');
+                $provPhone->setUse('work');
+                $provPhone->setValue($dataRecord['provider_phone']);
+                $containedPractitioner->addTelecom($provPhone);
+            }
+            if (!empty($dataRecord['provider_phonecell'])) {
+                $provCell = new FHIRContactPoint();
+                $provCell->setSystem('phone');
+                $provCell->setUse('mobile');
+                $provCell->setValue($dataRecord['provider_phonecell']);
+                $containedPractitioner->addTelecom($provCell);
+            }
+            if (!empty($dataRecord['provider_email'])) {
+                $provEmail = new FHIRContactPoint();
+                $provEmail->setSystem('email');
+                $provEmail->setValue($dataRecord['provider_email']);
+                $containedPractitioner->addTelecom($provEmail);
+            }
+
+            // Address
+            if (!empty($dataRecord['provider_street']) || !empty($dataRecord['provider_city'])) {
+                $provAddress = new FHIRAddress();
+                $provAddress->setUse('work');
+                if (!empty($dataRecord['provider_street'])) {
+                    $provAddress->addLine($dataRecord['provider_street']);
+                }
+                if (!empty($dataRecord['provider_city'])) {
+                    $provAddress->setCity($dataRecord['provider_city']);
+                }
+                if (!empty($dataRecord['provider_state'])) {
+                    $provAddress->setState($dataRecord['provider_state']);
+                }
+                if (!empty($dataRecord['provider_zip'])) {
+                    $provAddress->setPostalCode($dataRecord['provider_zip']);
+                }
+                $provAddress->setCountry('US');
+                $containedPractitioner->addAddress($provAddress);
+            }
+
+            $appt->addContained($containedPractitioner);
         }
 
         // now location
@@ -220,11 +411,57 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
                     ]
             ]);
             $location->addType($participantType);
-            $location->setActor(UtilsService::createRelativeReference('Location', $dataRecord['facility_uuid']));
+
+            $locationRef = UtilsService::createRelativeReference('Location', $dataRecord['facility_uuid']);
+            if (!empty($dataRecord['facility_name'])) {
+                $locationRef->setDisplay($dataRecord['facility_name']);
+            }
+            $location->setActor($locationRef);
+
             $status = new FHIRParticipationStatus();
             $status->setValue('accepted'); // we don't really track any other field right now in FHIR
             $location->setStatus($status);
             $appt->addParticipant($location);
+
+            // Add contained Location resource with name, address, phone
+            $containedLocation = new FHIRLocation();
+            $containedLocationId = new FHIRId();
+            $containedLocationId->setValue($dataRecord['facility_uuid']);
+            $containedLocation->setId($containedLocationId);
+
+            if (!empty($dataRecord['facility_name'])) {
+                $containedLocation->setName($dataRecord['facility_name']);
+            }
+
+            // Add facility address
+            if (!empty($dataRecord['facility_street']) || !empty($dataRecord['facility_city'])) {
+                $address = new FHIRAddress();
+                if (!empty($dataRecord['facility_street'])) {
+                    $address->addLine($dataRecord['facility_street']);
+                }
+                if (!empty($dataRecord['facility_city'])) {
+                    $address->setCity($dataRecord['facility_city']);
+                }
+                if (!empty($dataRecord['facility_state'])) {
+                    $address->setState($dataRecord['facility_state']);
+                }
+                if (!empty($dataRecord['facility_postal_code'])) {
+                    $address->setPostalCode($dataRecord['facility_postal_code']);
+                }
+                if (!empty($dataRecord['facility_country_code'])) {
+                    $address->setCountry($dataRecord['facility_country_code']);
+                }
+                $containedLocation->setAddress($address);
+            }
+
+            if (!empty($dataRecord['facility_phone'])) {
+                $phone = new FHIRContactPoint();
+                $phone->setSystem('phone');
+                $phone->setValue($dataRecord['facility_phone']);
+                $containedLocation->addTelecom($phone);
+            }
+
+            $appt->addContained($containedLocation);
         }
 
         // now let's get start and end dates

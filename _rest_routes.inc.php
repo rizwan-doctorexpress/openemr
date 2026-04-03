@@ -10320,6 +10320,22 @@ RestConfig::$FHIR_ROUTE_MAP = array(
         return $return;
     },
 
+    "POST /fhir/Location" => function (HttpRestRequest $request) {
+        RestConfig::authorization_check("admin", "users");
+        $data = (array) (json_decode(file_get_contents("php://input"), true));
+        $return = (new FhirLocationRestController())->post($data);
+        RestConfig::apiLog($return, $data);
+        return $return;
+    },
+
+    "PUT /fhir/Location/:uuid" => function ($uuid, HttpRestRequest $request) {
+        RestConfig::authorization_check("admin", "users");
+        $data = (array) (json_decode(file_get_contents("php://input"), true));
+        $return = (new FhirLocationRestController())->patch($uuid, $data);
+        RestConfig::apiLog($return, $data);
+        return $return;
+    },
+
     /**
      *  @OA\Get(
      *      path="/fhir/Medication",
