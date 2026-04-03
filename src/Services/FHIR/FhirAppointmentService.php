@@ -714,6 +714,46 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
             return $processingResult;
         }
 
+        // Fetch existing appointment to fill in required fields not provided in the update payload
+        $existingRecords = $this->appointmentService->getAppointment($eid);
+        if (!empty($existingRecords)) {
+            $existing = $existingRecords[0];
+            // Set defaults from existing record for required fields the validator expects
+            if (!isset($updatedOpenEMRRecord['pc_hometext'])) {
+                $updatedOpenEMRRecord['pc_hometext'] = $existing['pc_hometext'] ?? '';
+            }
+            if (empty($updatedOpenEMRRecord['pc_facility'])) {
+                $updatedOpenEMRRecord['pc_facility'] = $existing['pc_facility'] ?? 0;
+            }
+            if (empty($updatedOpenEMRRecord['pc_billing_location'])) {
+                $updatedOpenEMRRecord['pc_billing_location'] = $existing['pc_billing_location'] ?? 0;
+            }
+            if (empty($updatedOpenEMRRecord['pc_catid'])) {
+                $updatedOpenEMRRecord['pc_catid'] = $existing['pc_catid'] ?? 5;
+            }
+            if (empty($updatedOpenEMRRecord['pc_title'])) {
+                $updatedOpenEMRRecord['pc_title'] = $existing['pc_title'] ?? 'Office Visit';
+            }
+            if (empty($updatedOpenEMRRecord['pc_duration'])) {
+                $updatedOpenEMRRecord['pc_duration'] = $existing['pc_duration'] ?? 900;
+            }
+            if (empty($updatedOpenEMRRecord['pc_apptstatus'])) {
+                $updatedOpenEMRRecord['pc_apptstatus'] = $existing['pc_apptstatus'] ?? '-';
+            }
+            if (empty($updatedOpenEMRRecord['pid'])) {
+                $updatedOpenEMRRecord['pid'] = $existing['pid'] ?? 0;
+            }
+            if (empty($updatedOpenEMRRecord['pc_aid'])) {
+                $updatedOpenEMRRecord['pc_aid'] = $existing['pc_aid'] ?? 0;
+            }
+            if (empty($updatedOpenEMRRecord['pc_eventDate'])) {
+                $updatedOpenEMRRecord['pc_eventDate'] = $existing['pc_eventDate'] ?? '';
+            }
+            if (empty($updatedOpenEMRRecord['pc_startTime'])) {
+                $updatedOpenEMRRecord['pc_startTime'] = $existing['pc_startTime'] ?? '';
+            }
+        }
+
         return $this->appointmentService->update($eid, $updatedOpenEMRRecord);
     }
 
