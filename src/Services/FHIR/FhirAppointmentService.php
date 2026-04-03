@@ -651,7 +651,7 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
         $processingResult = new ProcessingResult();
 
         if (empty($openEmrRecord['pid'])) {
-            $processingResult->addValidationMessage("participant", "A Patient participant is required");
+            $processingResult->setValidationMessages(["participant" => "A Patient participant is required"]);
             return $processingResult;
         }
 
@@ -710,7 +710,7 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
 
         $eid = $this->appointmentService->getAppointmentByUuid($fhirResourceId);
         if (empty($eid)) {
-            $processingResult->addValidationMessage("uuid", "Appointment not found for UUID " . $fhirResourceId);
+            $processingResult->setValidationMessages(["uuid" => "Appointment not found for UUID " . $fhirResourceId]);
             return $processingResult;
         }
 
@@ -719,8 +719,8 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
         if (!empty($existingRecords)) {
             $existing = $existingRecords[0];
             // Set defaults from existing record for required fields the validator expects
-            if (!isset($updatedOpenEMRRecord['pc_hometext'])) {
-                $updatedOpenEMRRecord['pc_hometext'] = $existing['pc_hometext'] ?? '';
+            if (empty($updatedOpenEMRRecord['pc_hometext'])) {
+                $updatedOpenEMRRecord['pc_hometext'] = !empty($existing['pc_hometext']) ? $existing['pc_hometext'] : ' ';
             }
             if (empty($updatedOpenEMRRecord['pc_facility'])) {
                 $updatedOpenEMRRecord['pc_facility'] = $existing['pc_facility'] ?? 0;
