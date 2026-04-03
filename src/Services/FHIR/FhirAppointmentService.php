@@ -750,7 +750,9 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
                 $updatedOpenEMRRecord['pc_eventDate'] = $existing['pc_eventDate'] ?? '';
             }
             if (empty($updatedOpenEMRRecord['pc_startTime'])) {
-                $updatedOpenEMRRecord['pc_startTime'] = $existing['pc_startTime'] ?? '';
+                // DB stores HH:MM:SS but validator expects HH:MM (5 chars)
+                $existingStart = $existing['pc_startTime'] ?? '';
+                $updatedOpenEMRRecord['pc_startTime'] = substr($existingStart, 0, 5);
             }
         }
 
