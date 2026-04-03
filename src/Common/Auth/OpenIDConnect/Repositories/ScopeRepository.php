@@ -400,6 +400,7 @@ class ScopeRepository implements ScopeRepositoryInterface
             "user/Immunization.read",
             "user/Immunization.write",
             "user/Location.read",
+            "user/Location.write",
             "user/MedicationRequest.read",
             "user/MedicationRequest.write",
             "user/Medication.read",
