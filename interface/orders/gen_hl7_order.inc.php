@@ -50,6 +50,7 @@ function hl7Text($s)
     $s = str_replace('~', '\\R\\', $s);
     $s = str_replace('&', '\\T\\', $s);
     $s = str_replace("\r", '\\X0d\\', $s);
+    $s = str_replace("\n", '\\X0a\\', $s);
     return $s;
 }
 

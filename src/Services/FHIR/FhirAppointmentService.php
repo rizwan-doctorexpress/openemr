@@ -74,6 +74,7 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
             'patient' => $this->getPatientContextSearchField(),
             '_id' => new FhirSearchParameterDefinition('_id', SearchFieldType::TOKEN, [new ServiceField('pc_uuid', ServiceField::TYPE_UUID)]),
             'date' => new FhirSearchParameterDefinition('date', SearchFieldType::DATE, ['pc_eventDate']),
+            'location' => new FhirSearchParameterDefinition('location', SearchFieldType::REFERENCE, [new ServiceField('f1_map.uuid', ServiceField::TYPE_UUID)]),
             '_lastUpdated' => $this->getLastModifiedSearchField(),
         ];
     }
