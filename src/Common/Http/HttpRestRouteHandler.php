@@ -218,6 +218,61 @@ class HttpRestRouteHandler
                 }
             }
         }
+
+        // Also handle JSON body for _search requests (when Content-Type is application/json or application/fhir+json)
+        // We use getRequestBody() instead of php://input because the constructor already consumed the stream.
+        // Supports three body formats:
+        //   1. FHIR Parameters resource: {"resourceType":"Parameters","parameter":[{"name":"patient","valueString":"uuid"}]}
+        //   2. Flat JSON: {"patient":"uuid","date":["ge2026-01-01","le2026-12-31"]}
+        //   3. Form-urlencoded (handled above via $_POST)
+        if (empty($_POST)) {
+            $rawBody = $dispatchRestRequest->getRequestBody();
+            if (!empty($rawBody)) {
+                $jsonBody = json_decode($rawBody, true);
+                if (is_array($jsonBody)) {
+                    // Detect FHIR Parameters resource and extract search params from it
+                    if (isset($jsonBody['resourceType']) && $jsonBody['resourceType'] === 'Parameters' && isset($jsonBody['parameter'])) {
+                        $searchParams = [];
+                        foreach ($jsonBody['parameter'] as $param) {
+                            if (!isset($param['name'])) {
+                                continue;
+                            }
+                            $name = $param['name'];
+                            // Extract value from any FHIR value[x] field
+                            $val = $param['valueString']
+                                ?? $param['valueDate']
+                                ?? $param['valueDateTime']
+                                ?? $param['valueReference']
+                                ?? $param['valueInteger'] ?? null;
+                            if ($val === null) {
+                                continue;
+                            }
+                            // Support repeated params (e.g. multiple date entries become an array)
+                            if (isset($searchParams[$name])) {
+                                $searchParams[$name] = is_array($searchParams[$name]) ? $searchParams[$name] : [$searchParams[$name]];
+                                $searchParams[$name][] = $val;
+                            } else {
+                                $searchParams[$name] = $val;
+                            }
+                        }
+                        $jsonBody = $searchParams;
+                    }
+
+                    foreach ($jsonBody as $key => $value) {
+                        if (isset($queryVars[$key])) {
+                            $queryVars[$key] = is_array($queryVars[$key]) ? $queryVars[$key] : [$queryVars[$key]];
+                            if (is_array($value)) {
+                                $queryVars[$key] = array_merge($queryVars[$key], $value);
+                            } else {
+                                $queryVars[$key][] = $value;
+                            }
+                        } else {
+                            $queryVars[$key] = $value;
+                        }
+                    }
+                }
+            }
+        }
         $normalizedRequest->setQueryParams($queryVars);
         return $normalizedRequest;
     }

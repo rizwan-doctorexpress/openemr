@@ -145,6 +145,8 @@ class FHIRSearchFieldFactory
         $modifier = is_array($modifiers) ? array_pop($modifiers) : null;
 
         // need to handle the fact that we can have multiple OR values that are separated in CSV format.
+        // In FHIR, repeated query params (array) = AND, comma-separated values (string) = OR.
+        $isAndValues = is_array($fhirSearchValues);
         if (is_string($fhirSearchValues) && strpos($fhirSearchValues, ',') !== false) {
             $fhirSearchValues = explode(',', $fhirSearchValues);
         }
@@ -162,9 +164,9 @@ class FHIRSearchFieldFactory
         } else if ($type == SearchFieldType::URI) {
             throw new \BadMethodCallException("URI Search Parameter not implemented yet");
         } else if ($type == SearchFieldType::DATE) {
-            return new DateSearchField($fieldName, $fhirSearchValues, DateSearchField::DATE_TYPE_DATE);
+            return new DateSearchField($fieldName, $fhirSearchValues, DateSearchField::DATE_TYPE_DATE, $isAndValues);
         } else if ($type == SearchFieldType::DATETIME) {
-            return new DateSearchField($fieldName, $fhirSearchValues, DateSearchField::DATE_TYPE_DATETIME);
+            return new DateSearchField($fieldName, $fhirSearchValues, DateSearchField::DATE_TYPE_DATETIME, $isAndValues);
         } else if ($type == SearchFieldType::NUMBER) {
             throw new \BadMethodCallException("Number search parameter not implemented yet");
         } else if ($type == SearchFieldType::REFERENCE) {
