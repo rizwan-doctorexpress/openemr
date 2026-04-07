@@ -184,6 +184,8 @@ class AppointmentService extends BaseService
                        pce.pc_catid,
                        pce.pc_pid,
                        pce.pc_duration,
+                       pce.pc_hometext,
+                       pce.pc_room,
                        pce.pc_title,
                        f1.name as facility_name,
                        f1_map.uuid as facility_uuid,
@@ -210,7 +212,9 @@ class AppointmentService extends BaseService
                                pc_billing_location,
                                pc_catid,
                                pc_pid,
-                               pc_title
+                               pc_title,
+                               pc_hometext,
+                               pc_room
                             FROM
                                  openemr_postcalendar_events
                        ) pce
