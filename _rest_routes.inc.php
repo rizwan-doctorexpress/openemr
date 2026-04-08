@@ -9308,6 +9308,61 @@ RestConfig::$FHIR_ROUTE_MAP = array(
         return $return;
     },
 
+    // Custom route for listing document categories (must be before :uuid to avoid capture)
+    'GET /fhir/DocumentReference/categories' => function (HttpRestRequest $request) {
+        $categories = sqlStatement("SELECT id, name, codes FROM categories WHERE name != 'Categories' ORDER BY name");
+        $result = [];
+        while ($row = sqlFetchArray($categories)) {
+            $result[] = ['id' => (int)$row['id'], 'name' => $row['name'], 'codes' => $row['codes'] ?: null];
+        }
+        http_response_code(200);
+        return ['categories' => $result, 'total' => count($result)];
+    },
+
+    // Multipart file upload route - accepts form-data with file picker (for Postman/testing)
+    // Fields: file (file), patient (patient UUID), category (optional), title (optional)
+    'POST /fhir/DocumentReference/upload' => function (HttpRestRequest $request) {
+        if (empty($_FILES['file'])) {
+            http_response_code(400);
+            return ['error' => 'No file uploaded. Send as form-data with key "file".'];
+        }
+        $file = $_FILES['file'];
+        if ($file['error'] !== UPLOAD_ERR_OK) {
+            http_response_code(400);
+            return ['error' => 'File upload failed with error code: ' . $file['error']];
+        }
+
+        $patient = $_POST['patient'] ?? '';
+        if (empty($patient)) {
+            http_response_code(400);
+            return ['error' => 'Missing required field: patient (Patient UUID)'];
+        }
+
+        $category = $_POST['category'] ?? 'Medical Record';
+        $title = $_POST['title'] ?? $file['name'];
+        $contentType = $file['type'] ?: 'application/octet-stream';
+        $fileData = base64_encode(file_get_contents($file['tmp_name']));
+
+        // Build FHIR DocumentReference JSON and delegate to the standard POST handler
+        $fhirData = [
+            'resourceType' => 'DocumentReference',
+            'status' => 'current',
+            'subject' => ['reference' => 'Patient/' . $patient],
+            'category' => [['text' => $category]],
+            'content' => [[
+                'attachment' => [
+                    'contentType' => $contentType,
+                    'title' => $title,
+                    'data' => $fileData,
+                ]
+            ]]
+        ];
+
+        $return = (new FhirDocumentReferenceRestController($request))->post($fhirData);
+        RestConfig::apiLog($return, ['patient' => $patient, 'category' => $category, 'title' => $title, 'size' => $file['size']]);
+        return $return;
+    },
+
     /**
      *  @OA\Get(
      *      path="/fhir/DocumentReference/{uuid}",
@@ -9415,6 +9470,29 @@ RestConfig::$FHIR_ROUTE_MAP = array(
             RestConfig::authorization_check("admin", "super");
             $return = (new FhirDocumentReferenceRestController($request))->getOne($uuid);
         }
+        RestConfig::apiLog($return);
+        return $return;
+    },
+
+    "POST /fhir/DocumentReference" => function (HttpRestRequest $request) {
+        RestConfig::authorization_check("admin", "super");
+        $data = (array)(json_decode(file_get_contents("php://input"), true));
+        $return = (new FhirDocumentReferenceRestController($request))->post($data);
+        RestConfig::apiLog($return, $data);
+        return $return;
+    },
+
+    "PUT /fhir/DocumentReference/:uuid" => function ($uuid, HttpRestRequest $request) {
+        RestConfig::authorization_check("admin", "super");
+        $data = (array)(json_decode(file_get_contents("php://input"), true));
+        $return = (new FhirDocumentReferenceRestController($request))->patch($uuid, $data);
+        RestConfig::apiLog($return, $data);
+        return $return;
+    },
+
+    "DELETE /fhir/DocumentReference/:uuid" => function ($uuid, HttpRestRequest $request) {
+        RestConfig::authorization_check("admin", "super");
+        $return = (new FhirDocumentReferenceRestController($request))->delete($uuid);
         RestConfig::apiLog($return);
         return $return;
     },

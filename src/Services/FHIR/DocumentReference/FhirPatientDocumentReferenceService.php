@@ -11,14 +11,21 @@
 
 namespace OpenEMR\Services\FHIR\DocumentReference;
 
+use OpenEMR\Common\Logging\SystemLogger;
+use OpenEMR\Common\Uuid\UuidRegistry;
 use OpenEMR\FHIR\R4\FHIRDomainResource\FHIRDocumentReference;
+use OpenEMR\FHIR\R4\FHIRDomainResource\FHIRPatient;
+use OpenEMR\FHIR\R4\FHIRElement\FHIRAddress;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRAttachment;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRCodeableConcept;
+use OpenEMR\FHIR\R4\FHIRElement\FHIRContactPoint;
+use OpenEMR\FHIR\R4\FHIRElement\FHIRHumanName;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRId;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRIdentifier;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRMeta;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRPeriod;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRString;
+use OpenEMR\FHIR\R4\FHIRElement\FHIRUnsignedInt;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRUrl;
 use OpenEMR\FHIR\R4\FHIRResource\FHIRDocumentReference\FHIRDocumentReferenceContent;
 use OpenEMR\FHIR\R4\FHIRResource\FHIRDocumentReference\FHIRDocumentReferenceContext;
@@ -73,6 +80,7 @@ class FhirPatientDocumentReferenceService extends FhirServiceBase
     {
         return  [
             'patient' => $this->getPatientContextSearchField(),
+            'category' => new FhirSearchParameterDefinition('category', SearchFieldType::TOKEN, ['category_name']),
             'date' => new FhirSearchParameterDefinition('date', SearchFieldType::DATETIME, ['date']),
             '_id' => new FhirSearchParameterDefinition('_id', SearchFieldType::TOKEN, [new ServiceField('uuid', ServiceField::TYPE_UUID)]),
             '_lastUpdated' => $this->getLastModifiedSearchField(),
@@ -84,12 +92,289 @@ class FhirPatientDocumentReferenceService extends FhirServiceBase
         return new FhirSearchParameterDefinition('_lastUpdated', SearchFieldType::DATETIME, ['date']);
     }
 
+    /**
+     * Maps a FHIR DocumentReference resource to an OpenEMR record array.
+     * @param FHIRDocumentReference $fhirResource
+     * @return array OpenEMR record
+     */
+    public function parseFhirResource($fhirResource = array())
+    {
+        $data = [];
+
+        // Convert to array if it's a FHIR object, so we work uniformly with arrays
+        // (FHIRDocumentReference constructor doesn't fully hydrate nested objects from arrays)
+        if ($fhirResource instanceof FHIRDocumentReference) {
+            $rawData = json_decode(json_encode($fhirResource), true);
+        } elseif (is_array($fhirResource)) {
+            $rawData = $fhirResource;
+        } else {
+            $rawData = (array)$fhirResource;
+        }
+
+        // Extract patient ID from subject.reference
+        $subjectRef = $rawData['subject']['reference'] ?? null;
+        if (!empty($subjectRef)) {
+            $patientUuid = str_replace('Patient/', '', (string)$subjectRef);
+            $pid = $this->resolvePatientUuidToPid($patientUuid);
+            if ($pid) {
+                $data['patient_id'] = $pid;
+            }
+        }
+
+        // Extract file content from content[0].attachment
+        $attachment = $rawData['content'][0]['attachment'] ?? null;
+        if (!empty($attachment)) {
+            $b64Data = $attachment['data'] ?? null;
+            if (!empty($b64Data)) {
+                $data['file_data'] = base64_decode((string)$b64Data);
+            }
+            $contentType = $attachment['contentType'] ?? null;
+            if (!empty($contentType)) {
+                $data['mimetype'] = (string)$contentType;
+            }
+            $title = $attachment['title'] ?? null;
+            if (!empty($title)) {
+                $data['filename'] = (string)$title;
+            }
+        }
+
+        // Extract category from category[0].text
+        $categoryText = $rawData['category'][0]['text'] ?? null;
+        if (!empty($categoryText)) {
+            $categoryId = $this->resolveCategoryNameToId((string)$categoryText);
+            if ($categoryId) {
+                $data['category_id'] = $categoryId;
+            }
+        }
+
+        // Extract relatesTo for supersede workflow
+        // relatesTo[0].code = "replaces", relatesTo[0].target.reference = "DocumentReference/{uuid}"
+        $relatesTo = $rawData['relatesTo'][0] ?? null;
+        if (!empty($relatesTo)) {
+            $relCode = $relatesTo['code'] ?? null;
+            $relTarget = $relatesTo['target']['reference'] ?? null;
+            if ($relCode === 'replaces' && !empty($relTarget)) {
+                $data['replaces_uuid'] = str_replace('DocumentReference/', '', (string)$relTarget);
+            }
+        }
+
+        // Default category: Medical Record (id=3) if none specified
+        if (empty($data['category_id'])) {
+            $data['category_id'] = 3;
+        }
+
+        // Default mimetype
+        if (empty($data['mimetype'])) {
+            $data['mimetype'] = 'application/octet-stream';
+        }
+
+        // Default filename
+        if (empty($data['filename'])) {
+            $data['filename'] = 'document_' . date('Y-m-d_His');
+        }
+
+        return $data;
+    }
+
+    /**
+     * Creates a new document in OpenEMR from the parsed FHIR data.
+     * @param array $openEmrRecord The parsed record from parseFhirResource
+     * @return ProcessingResult
+     */
+    public function insertOpenEMRRecord($openEmrRecord)
+    {
+        $processingResult = new ProcessingResult();
+
+        if (empty($openEmrRecord['patient_id'])) {
+            $processingResult->setValidationMessages(['patient_id' => 'A valid patient reference (subject) is required']);
+            return $processingResult;
+        }
+
+        if (empty($openEmrRecord['file_data'])) {
+            $processingResult->setValidationMessages(['file_data' => 'File content (content[0].attachment.data) is required']);
+            return $processingResult;
+        }
+
+        try {
+            $pid = $openEmrRecord['patient_id'];
+            $categoryId = $openEmrRecord['category_id'];
+            $filename = $openEmrRecord['filename'];
+            $mimetype = $openEmrRecord['mimetype'];
+            $fileData = $openEmrRecord['file_data'];
+
+            $doc = new \Document();
+            $result = $doc->createDocument(
+                $pid,
+                $categoryId,
+                $filename,
+                $mimetype,
+                $fileData
+            );
+
+            if (!empty($result)) {
+                // createDocument returns error message string on failure, empty on success
+                $processingResult->addInternalError('Failed to create document: ' . $result);
+                return $processingResult;
+            }
+
+            // If this replaces an existing document, mark the old one as superseded
+            if (!empty($openEmrRecord['replaces_uuid'])) {
+                $oldDoc = \Document::getDocumentForUuid($openEmrRecord['replaces_uuid']);
+                if (!empty($oldDoc)) {
+                    // Soft-delete marks as entered-in-error; we use deleted=2 for superseded
+                    // But OpenEMR only has deleted 0/1, so we use process_deleted() which sets deleted=1
+                    // The FHIR status will show as "entered-in-error" which is close enough to "superseded"
+                    $oldDoc->process_deleted();
+                }
+            }
+
+            // Get the UUID of the created document and fetch it back as FHIR
+            $docUuid = $doc->get_uuid();
+            if (!empty($docUuid)) {
+                $uuidString = UuidRegistry::uuidToString($docUuid);
+                $searchResult = $this->service->search([
+                    'uuid' => new TokenSearchField('uuid', [new TokenSearchValue($uuidString, null, true)]),
+                ]);
+                if ($searchResult->hasData()) {
+                    $records = $searchResult->getData();
+                    $createdRecord = reset($records);
+                    $fhirRecord = $this->parseOpenEMRRecord($createdRecord);
+                    $processingResult->addData($fhirRecord);
+                }
+            }
+        } catch (\Exception $e) {
+            (new SystemLogger())->error(
+                "FhirPatientDocumentReferenceService->insertOpenEMRRecord() exception",
+                ['message' => $e->getMessage()]
+            );
+            $processingResult->addInternalError('Failed to create document: ' . $e->getMessage());
+        }
+
+        return $processingResult;
+    }
+
+    /**
+     * Updates an existing document in OpenEMR.
+     * - If file_data is present: replaces the actual file content using Document::replaceContent()
+     * - If only metadata (filename/category): updates just the metadata
+     * @param string $fhirResourceId The document UUID
+     * @param array $updatedOpenEMRRecord The updated record data
+     * @return ProcessingResult
+     */
+    public function updateOpenEMRRecord($fhirResourceId, $updatedOpenEMRRecord)
+    {
+        $processingResult = new ProcessingResult();
+
+        try {
+            $doc = \Document::getDocumentForUuid($fhirResourceId);
+            if (empty($doc)) {
+                $processingResult->setValidationMessages(['uuid' => 'Document not found for uuid: ' . $fhirResourceId]);
+                return $processingResult;
+            }
+
+            // If new file content is provided, replace the actual file
+            if (!empty($updatedOpenEMRRecord['file_data'])) {
+                $filename = $updatedOpenEMRRecord['filename'] ?? $doc->get_name();
+                $mimetype = $updatedOpenEMRRecord['mimetype'] ?? $doc->get_mimetype();
+                $error = $doc->replaceContent($updatedOpenEMRRecord['file_data'], $filename, $mimetype);
+                if (!empty($error)) {
+                    $processingResult->addInternalError('Failed to replace document content: ' . $error);
+                    return $processingResult;
+                }
+            } elseif (!empty($updatedOpenEMRRecord['filename'])) {
+                // Update filename only (no new file content)
+                $doc->set_name($updatedOpenEMRRecord['filename']);
+                $doc->persist();
+            }
+
+            // Update category if provided
+            if (!empty($updatedOpenEMRRecord['category_id'])) {
+                $docId = $doc->get_id();
+                sqlStatement(
+                    "UPDATE categories_to_documents SET category_id = ? WHERE document_id = ?",
+                    [$updatedOpenEMRRecord['category_id'], $docId]
+                );
+            }
+
+            // Fetch the updated document and return it
+            $searchResult = $this->service->search([
+                'uuid' => new TokenSearchField('uuid', [new TokenSearchValue($fhirResourceId, null, true)]),
+            ]);
+
+            if ($searchResult->hasData()) {
+                $records = $searchResult->getData();
+                $processingResult->addData(reset($records));
+            }
+        } catch (\Exception $e) {
+            (new SystemLogger())->error(
+                "FhirPatientDocumentReferenceService->updateOpenEMRRecord() exception",
+                ['message' => $e->getMessage()]
+            );
+            $processingResult->addInternalError('Failed to update document: ' . $e->getMessage());
+        }
+
+        return $processingResult;
+    }
+
+    /**
+     * Resolves a Patient UUID to a PID (internal patient ID).
+     * @param string $uuid The patient UUID
+     * @return int|null The patient PID or null
+     */
+    private function resolvePatientUuidToPid($uuid)
+    {
+        try {
+            $uuidBytes = UuidRegistry::uuidToBytes($uuid);
+            $result = sqlQuery("SELECT pid FROM patient_data WHERE uuid = ?", [$uuidBytes]);
+            if (!empty($result['pid'])) {
+                return (int)$result['pid'];
+            }
+        } catch (\Exception $e) {
+            (new SystemLogger())->error(
+                "FhirPatientDocumentReferenceService->resolvePatientUuidToPid() failed",
+                ['uuid' => $uuid, 'message' => $e->getMessage()]
+            );
+        }
+        return null;
+    }
+
+    /**
+     * Resolves a category name to a category ID.
+     * @param string $name The category name
+     * @return int|null The category ID or null
+     */
+    private function resolveCategoryNameToId($name)
+    {
+        // Try exact match first
+        $result = sqlQuery("SELECT id FROM categories WHERE name = ?", [$name]);
+        if (!empty($result['id'])) {
+            return (int)$result['id'];
+        }
+
+        // Try case-insensitive match with underscores replaced by spaces
+        $nameWithSpaces = str_replace('_', ' ', $name);
+        $result = sqlQuery("SELECT id FROM categories WHERE LOWER(name) = LOWER(?)", [$nameWithSpaces]);
+        if (!empty($result['id'])) {
+            return (int)$result['id'];
+        }
+
+        return null;
+    }
+
     protected function searchForOpenEMRRecords($openEMRSearchParameters): ProcessingResult
     {
-        if (isset($openEMRSearchParameters['category'])) {
-            // we have nothing with this category so we are going to return nothing as we never should have gotten here
-
-            unset($openEMRSearchParameters['category']);
+        if (isset($openEMRSearchParameters['category_name']) && $openEMRSearchParameters['category_name'] instanceof TokenSearchField) {
+            // Convert underscores to spaces in category name (e.g. "Lab_Report" -> "Lab Report")
+            $catField = $openEMRSearchParameters['category_name'];
+            $newValues = [];
+            foreach ($catField->getValues() as $tokenValue) {
+                $code = $tokenValue->getCode();
+                if (!empty($code)) {
+                    $code = str_replace('_', ' ', $code);
+                }
+                $newValues[] = new TokenSearchValue($code, $tokenValue->getSystem(), false);
+            }
+            $openEMRSearchParameters['category_name'] = new TokenSearchField('category_name', $newValues);
         }
         if (isset($openEMRSearchParameters['patient'])) {
             // make sure that no other modifier such as NOT_EQUALS, OR missing=true is sent which would let system file names be
@@ -152,6 +437,9 @@ class FhirPatientDocumentReferenceService extends FhirServiceBase
             $attachment->setContentType($dataRecord['mimetype']);
             $attachment->setUrl(new FHIRUrl($url));
             $attachment->setTitle($dataRecord['name'] ?? '');
+            if (!empty($dataRecord['size'])) {
+                $attachment->setSize(new FHIRUnsignedInt($dataRecord['size']));
+            }
             $content->setAttachment($attachment);
             // TODO: if we support tagging a specific document with a reference code we can put that here.
             // since it's plain text we have no other interpretation so we just use the mime type sufficient IHE Format code
@@ -168,7 +456,82 @@ class FhirPatientDocumentReferenceService extends FhirServiceBase
         }
 
         if (!empty($dataRecord['puuid'])) {
-            $docReference->setSubject(UtilsService::createRelativeReference('Patient', $dataRecord['puuid']));
+            $patientDisplayName = trim(($dataRecord['fname'] ?? '') . ' ' . ($dataRecord['lname'] ?? ''));
+            $patientRef = UtilsService::createRelativeReference('Patient', $dataRecord['puuid']);
+            if (!empty($patientDisplayName)) {
+                $patientRef->setDisplay($patientDisplayName);
+            }
+            $docReference->setSubject($patientRef);
+
+            // Add contained Patient resource with full demographics
+            $containedPatient = new FHIRPatient();
+            $containedPatientId = new FHIRId();
+            $containedPatientId->setValue($dataRecord['puuid']);
+            $containedPatient->setId($containedPatientId);
+
+            $humanName = new FHIRHumanName();
+            if (!empty($dataRecord['lname'])) {
+                $humanName->setFamily($dataRecord['lname']);
+            }
+            if (!empty($dataRecord['fname'])) {
+                $humanName->addGiven($dataRecord['fname']);
+            }
+            if (!empty($dataRecord['mname'])) {
+                $humanName->addGiven($dataRecord['mname']);
+            }
+            $containedPatient->addName($humanName);
+
+            if (!empty($dataRecord['DOB'])) {
+                $containedPatient->setBirthDate($dataRecord['DOB']);
+            }
+            if (!empty($dataRecord['sex'])) {
+                $genderMap = ['Male' => 'male', 'Female' => 'female', 'Other' => 'other'];
+                $containedPatient->setGender($genderMap[$dataRecord['sex']] ?? 'unknown');
+            }
+
+            if (!empty($dataRecord['phone_home'])) {
+                $phoneHome = new FHIRContactPoint();
+                $phoneHome->setSystem('phone');
+                $phoneHome->setUse('home');
+                $phoneHome->setValue($dataRecord['phone_home']);
+                $containedPatient->addTelecom($phoneHome);
+            }
+            if (!empty($dataRecord['phone_cell'])) {
+                $phoneCell = new FHIRContactPoint();
+                $phoneCell->setSystem('phone');
+                $phoneCell->setUse('mobile');
+                $phoneCell->setValue($dataRecord['phone_cell']);
+                $containedPatient->addTelecom($phoneCell);
+            }
+            if (!empty($dataRecord['patient_email'])) {
+                $emailContact = new FHIRContactPoint();
+                $emailContact->setSystem('email');
+                $emailContact->setValue($dataRecord['patient_email']);
+                $containedPatient->addTelecom($emailContact);
+            }
+
+            if (!empty($dataRecord['patient_street']) || !empty($dataRecord['patient_city'])) {
+                $patientAddress = new FHIRAddress();
+                $patientAddress->setUse('home');
+                if (!empty($dataRecord['patient_street'])) {
+                    $patientAddress->addLine($dataRecord['patient_street']);
+                }
+                if (!empty($dataRecord['patient_city'])) {
+                    $patientAddress->setCity($dataRecord['patient_city']);
+                }
+                if (!empty($dataRecord['patient_state'])) {
+                    $patientAddress->setState($dataRecord['patient_state']);
+                }
+                if (!empty($dataRecord['patient_postal_code'])) {
+                    $patientAddress->setPostalCode($dataRecord['patient_postal_code']);
+                }
+                if (!empty($dataRecord['patient_country_code'])) {
+                    $patientAddress->setCountry($dataRecord['patient_country_code']);
+                }
+                $containedPatient->addAddress($patientAddress);
+            }
+
+            $docReference->addContained($containedPatient);
         } else {
             $docReference->setSubject(UtilsService::createDataMissingExtension());
         }
@@ -200,6 +563,10 @@ class FhirPatientDocumentReferenceService extends FhirServiceBase
         if (!empty($dataRecord['user_uuid'])) {
             if (!empty($dataRecord['user_npi'])) {
                 $authorReference = UtilsService::createRelativeReference('Practitioner', $dataRecord['user_uuid']);
+                $authorDisplayName = trim(($dataRecord['user_fname'] ?? '') . ' ' . ($dataRecord['user_lname'] ?? ''));
+                if (!empty($authorDisplayName)) {
+                    $authorReference->setDisplay($authorDisplayName);
+                }
             }
         }
 

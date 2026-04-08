@@ -200,6 +200,7 @@ class DocumentService extends BaseService
                 ,docs.url
                 ,docs.name
                 ,docs.mimetype
+                ,docs.size
                 ,docs.foreign_id
                 ,docs.encounter_id
                 ,docs.foreign_reference_id
@@ -211,11 +212,27 @@ class DocumentService extends BaseService
                 ,category.category_name
                 ,doc_categories.category_codes
                 ,patients.puuid
+                ,patients.fname
+                ,patients.mname
+                ,patients.lname
+                ,patients.DOB
+                ,patients.sex
+                ,patients.phone_home
+                ,patients.phone_cell
+                ,patients.patient_email
+                ,patients.patient_street
+                ,patients.patient_city
+                ,patients.patient_state
+                ,patients.patient_postal_code
+                ,patients.patient_country_code
+                ,patients.pid_number
                 ,encounters.euuid
                 ,users.user_uuid
                 ,users.user_username
                 ,users.user_npi
                 ,users.user_physician_type
+                ,users.user_fname
+                ,users.user_lname
 
             FROM
                 documents docs
@@ -231,9 +248,22 @@ class DocumentService extends BaseService
             (
                 SELECT
                     uuid AS puuid
-                    ,pid
+                    ,pid AS pid_number
+                    ,fname
+                    ,mname
+                    ,lname
+                    ,DOB
+                    ,sex
+                    ,phone_home
+                    ,phone_cell
+                    ,email AS patient_email
+                    ,street AS patient_street
+                    ,city AS patient_city
+                    ,state AS patient_state
+                    ,postal_code AS patient_postal_code
+                    ,country_code AS patient_country_code
                     FROM patient_data
-            ) patients ON docs.foreign_id = patients.pid
+            ) patients ON docs.foreign_id = patients.pid_number
             LEFT JOIN
             (
                 SELECT
@@ -242,6 +272,8 @@ class DocumentService extends BaseService
                     ,id AS user_id
                     ,npi AS user_npi
                     ,physician_type AS user_physician_type
+                    ,fname AS user_fname
+                    ,lname AS user_lname
                     FROM
                         users
             ) users ON docs.`owner` = users.user_id
