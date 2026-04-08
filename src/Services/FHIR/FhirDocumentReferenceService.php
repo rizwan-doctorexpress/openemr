@@ -19,6 +19,7 @@ use OpenEMR\Services\FHIR\Traits\FhirBulkExportDomainResourceTrait;
 use OpenEMR\Services\FHIR\Traits\FhirServiceBaseEmptyTrait;
 use OpenEMR\Services\FHIR\Traits\MappedServiceCodeTrait;
 use OpenEMR\Services\FHIR\Traits\PatientSearchTrait;
+use OpenEMR\FHIR\R4\FHIRResource\FHIRDomainResource;
 use OpenEMR\Services\Search\FhirSearchParameterDefinition;
 use OpenEMR\Services\Search\ISearchField;
 use OpenEMR\Services\Search\SearchFieldException;
@@ -70,6 +71,36 @@ class FhirDocumentReferenceService extends FhirServiceBase implements IPatientCo
     }
 
     /**
+     * Delegates insert to FhirPatientDocumentReferenceService.
+     */
+    public function insert(FHIRDomainResource $fhirResource): ProcessingResult
+    {
+        foreach ($this->getMappedServices() as $service) {
+            if ($service instanceof FhirPatientDocumentReferenceService) {
+                return $service->insert($fhirResource);
+            }
+        }
+        $result = new ProcessingResult();
+        $result->addInternalError('No patient document service available for insert');
+        return $result;
+    }
+
+    /**
+     * Delegates update to FhirPatientDocumentReferenceService.
+     */
+    public function update($fhirResourceId, FHIRDomainResource $fhirResource): ProcessingResult
+    {
+        foreach ($this->getMappedServices() as $service) {
+            if ($service instanceof FhirPatientDocumentReferenceService) {
+                return $service->update($fhirResourceId, $fhirResource);
+            }
+        }
+        $result = new ProcessingResult();
+        $result->addInternalError('No patient document service available for update');
+        return $result;
+    }
+
+    /**
      * Retrieves all of the fhir observation resources mapped to the underlying openemr data elements.
      * @param $fhirSearchParameters The FHIR resource search parameters
      * @param $puuidBind - Optional variable to only allow visibility of the patient with this puuid.
@@ -87,10 +118,14 @@ class FhirDocumentReferenceService extends FhirServiceBase implements IPatientCo
             if (isset($fhirSearchParameters['category'])) {
                 $category = $fhirSearchParameters['category'];
                 $categorySearchField = new TokenSearchField('category', $category);
-                ;
 
-                $service = $this->getServiceForCategory($categorySearchField, 'clinical-notes');
-                $fhirSearchResult = $service->getAll($fhirSearchParameters, $puuidBind);
+                try {
+                    $service = $this->getServiceForCategory($categorySearchField, 'clinical-notes');
+                    $fhirSearchResult = $service->getAll($fhirSearchParameters, $puuidBind);
+                } catch (SearchFieldException $e) {
+                    // No service claimed this category — search all services (patient documents handle category internally)
+                    $fhirSearchResult = $this->searchAllServices($fhirSearchParameters, $puuidBind);
+                }
             } else if (isset($fhirSearchParameters['type'])) {
                 $service = $this->getServiceForCode(new TokenSearchField('type', $fhirSearchParameters['type']), '');
                 // if we have a service let's search on that
