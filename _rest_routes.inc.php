@@ -9308,12 +9308,90 @@ RestConfig::$FHIR_ROUTE_MAP = array(
         return $return;
     },
 
-    // Custom route for listing document categories (must be before :uuid to avoid capture)
+    // Document categories with hierarchy (must be before :uuid to avoid capture)
+    // GET /fhir/DocumentReference/categories         → all categories (flat list with parent IDs)
+    // GET /fhir/DocumentReference/categories?id=6    → specific category + its children & descendants
     'GET /fhir/DocumentReference/categories' => function (HttpRestRequest $request) {
-        $categories = sqlStatement("SELECT id, name, codes FROM categories WHERE name != 'Categories' ORDER BY name");
+        $catId = isset($_GET['id']) ? (int)$_GET['id'] : 0;
+
+        // If ?id= is provided, return that specific category with children
+        if ($catId > 0) {
+            $cat = sqlQuery("SELECT id, name, parent, lft, rght, codes FROM categories WHERE id = ?", [$catId]);
+            if (empty($cat)) {
+                http_response_code(404);
+                return ['error' => 'Category not found'];
+            }
+
+            // Get parent info if not root
+            $parentInfo = null;
+            if ((int)$cat['parent'] > 0 && (int)$cat['parent'] !== 1) {
+                $parentRow = sqlQuery("SELECT id, name FROM categories WHERE id = ?", [$cat['parent']]);
+                if ($parentRow) {
+                    $parentInfo = ['id' => (int)$parentRow['id'], 'name' => $parentRow['name']];
+                }
+            }
+
+            // Get direct children
+            $childRows = sqlStatement(
+                "SELECT id, name, parent, lft, rght, codes FROM categories WHERE parent = ? ORDER BY lft",
+                [$catId]
+            );
+            $children = [];
+            while ($row = sqlFetchArray($childRows)) {
+                $hasChildren = ((int)$row['rght'] - (int)$row['lft']) > 1;
+                $children[] = [
+                    'id' => (int)$row['id'],
+                    'name' => $row['name'],
+                    'parent' => (int)$row['parent'],
+                    'has_children' => $hasChildren,
+                    'codes' => $row['codes'] ?: null,
+                ];
+            }
+
+            // Get all descendants using MPPT
+            $descRows = sqlStatement(
+                "SELECT id, name, parent, lft, rght, codes FROM categories WHERE lft > ? AND rght < ? ORDER BY lft",
+                [$cat['lft'], $cat['rght']]
+            );
+            $descendants = [];
+            while ($row = sqlFetchArray($descRows)) {
+                $hasChildren = ((int)$row['rght'] - (int)$row['lft']) > 1;
+                $descendants[] = [
+                    'id' => (int)$row['id'],
+                    'name' => $row['name'],
+                    'parent' => (int)$row['parent'],
+                    'has_children' => $hasChildren,
+                    'codes' => $row['codes'] ?: null,
+                ];
+            }
+
+            http_response_code(200);
+            return [
+                'category' => [
+                    'id' => (int)$cat['id'],
+                    'name' => $cat['name'],
+                    'parent' => $parentInfo,
+                    'codes' => $cat['codes'] ?: null,
+                ],
+                'children' => $children,
+                'all_descendants' => $descendants,
+            ];
+        }
+
+        // No ?id= param → return all categories flat list
+        $categories = sqlStatement(
+            "SELECT id, name, parent, lft, rght, codes FROM categories WHERE name != 'Categories' ORDER BY lft"
+        );
         $result = [];
         while ($row = sqlFetchArray($categories)) {
-            $result[] = ['id' => (int)$row['id'], 'name' => $row['name'], 'codes' => $row['codes'] ?: null];
+            $hasChildren = ((int)$row['rght'] - (int)$row['lft']) > 1;
+            $result[] = [
+                'id' => (int)$row['id'],
+                'name' => $row['name'],
+                'parent' => (int)$row['parent'],
+                'has_children' => $hasChildren,
+                'codes' => $row['codes'] ?: null,
+            ];
         }
         http_response_code(200);
         return ['categories' => $result, 'total' => count($result)];
