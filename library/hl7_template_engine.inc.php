@@ -104,7 +104,9 @@ function build_mdm_placeholders($pdrow, $pprow, $doc, $urow, $cat_name, $cat_cod
         '{pp.send_fac_id}' => $pprow['send_fac_id'] ?? '',
         '{pp.recv_app_id}' => $pprow['recv_app_id'] ?? '',
         '{pp.recv_fac_id}' => $pprow['recv_fac_id'] ?? '',
-        '{pp.DorP}'        => $pprow['DorP'] ?? 'P',
+        '{pp.DorP}'          => $pprow['DorP'] ?? 'P',
+        '{pp.api_key_name}'  => $pprow['api_key_name'] ?? '',
+        '{pp.api_key_value}' => $pprow['api_key_value'] ?? '',
 
         // System
         '{sys.timestamp}' => date('YmdHis', $today),
@@ -208,7 +210,9 @@ function build_sample_placeholders()
         '{pp.send_fac_id}' => 'FACILITY',
         '{pp.recv_app_id}' => 'RECEIVER',
         '{pp.recv_fac_id}' => 'RECV_FAC',
-        '{pp.DorP}'        => 'P',
+        '{pp.DorP}'          => 'P',
+        '{pp.api_key_name}'  => 'X-API-Key',
+        '{pp.api_key_value}' => 'sample-api-key-12345',
 
         '{sys.timestamp}' => date('YmdHis', $now),
         '{sys.msgid}'     => 'MDM00000099',
@@ -284,7 +288,9 @@ function get_placeholder_reference()
             '{pp.send_fac_id}' => 'MSH-4: Sending Facility',
             '{pp.recv_app_id}' => 'MSH-5: Receiving Application',
             '{pp.recv_fac_id}' => 'MSH-6: Receiving Facility',
-            '{pp.DorP}'        => 'MSH-11: Processing ID (D/P)',
+            '{pp.DorP}'          => 'MSH-11: Processing ID (D/P)',
+            '{pp.api_key_name}'  => 'API Key Name (HTTP header name)',
+            '{pp.api_key_value}' => 'API Key Value (MSH-8 / HTTP header value)',
         ),
         'Event Data' => array(
             '{event.type}' => 'Event Type Code (e.g., A04, S12, P03)',
@@ -412,7 +418,9 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
         '{pp.send_fac_id}' => $pprow['send_fac_id'] ?? '',
         '{pp.recv_app_id}' => $pprow['recv_app_id'] ?? '',
         '{pp.recv_fac_id}' => $pprow['recv_fac_id'] ?? '',
-        '{pp.DorP}'        => $pprow['DorP'] ?? 'P',
+        '{pp.DorP}'          => $pprow['DorP'] ?? 'P',
+        '{pp.api_key_name}'  => $pprow['api_key_name'] ?? '',
+        '{pp.api_key_value}' => $pprow['api_key_value'] ?? '',
 
         // System
         '{sys.timestamp}' => date('YmdHis', $today),
@@ -488,7 +496,9 @@ function build_siu_placeholders($row, $pprow, $event_type, $today)
         '{pp.send_fac_id}' => $pprow['send_fac_id'] ?? '',
         '{pp.recv_app_id}' => $pprow['recv_app_id'] ?? '',
         '{pp.recv_fac_id}' => $pprow['recv_fac_id'] ?? '',
-        '{pp.DorP}'        => $pprow['DorP'] ?? 'P',
+        '{pp.DorP}'          => $pprow['DorP'] ?? 'P',
+        '{pp.api_key_name}'  => $pprow['api_key_name'] ?? '',
+        '{pp.api_key_value}' => $pprow['api_key_value'] ?? '',
 
         // System
         '{sys.timestamp}' => date('YmdHis', $today),
@@ -630,7 +640,9 @@ function build_dft_placeholders($pdrow, $pprow, $encrow, $urow, $charges, $today
         '{pp.send_fac_id}' => $pprow['send_fac_id'] ?? '',
         '{pp.recv_app_id}' => $pprow['recv_app_id'] ?? '',
         '{pp.recv_fac_id}' => $pprow['recv_fac_id'] ?? '',
-        '{pp.DorP}'        => $pprow['DorP'] ?? 'P',
+        '{pp.DorP}'          => $pprow['DorP'] ?? 'P',
+        '{pp.api_key_name}'  => $pprow['api_key_name'] ?? '',
+        '{pp.api_key_value}' => $pprow['api_key_value'] ?? '',
 
         // System
         '{sys.timestamp}' => date('YmdHis', $today),

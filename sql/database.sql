@@ -9380,6 +9380,8 @@ CREATE TABLE `procedure_providers` (
   `remote_host`  varchar(255) NOT NULL DEFAULT '',
   `login`        varchar(255) NOT NULL DEFAULT '',
   `password`     varchar(255) NOT NULL DEFAULT '',
+  `api_key_name` varchar(255) NOT NULL DEFAULT '' COMMENT 'API key header/field name (e.g. X-API-Key)',
+  `api_key_value` varchar(255) NOT NULL DEFAULT '' COMMENT 'API key secret value',
   `orders_path`  varchar(255) NOT NULL DEFAULT '',
   `results_path` varchar(255) NOT NULL DEFAULT '',
   `notes`        text,

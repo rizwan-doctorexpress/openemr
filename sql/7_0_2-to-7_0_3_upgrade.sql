@@ -346,3 +346,11 @@ ALTER TABLE `onetime_auth` ADD `profile` tinytext COMMENT 'scopes profile for th
 #IfMissingColumn onetime_auth onetime_actions
 ALTER TABLE `onetime_auth` ADD `onetime_actions` text COMMENT 'JSON array of actions that can be performed with this token';
 #EndIf
+
+#IfMissingColumn procedure_providers api_key_name
+ALTER TABLE `procedure_providers` ADD `api_key_name` varchar(255) NOT NULL DEFAULT '' COMMENT 'API key header/field name (e.g. X-API-Key)' AFTER `password`;
+#EndIf
+
+#IfMissingColumn procedure_providers api_key_value
+ALTER TABLE `procedure_providers` ADD `api_key_value` varchar(255) NOT NULL DEFAULT '' COMMENT 'API key secret value' AFTER `api_key_name`;
+#EndIf
