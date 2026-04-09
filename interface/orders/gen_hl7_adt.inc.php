@@ -80,7 +80,7 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         $d1 . $pprow['recv_app_id'] .              // MSH-5: Receiving Application
         $d1 . $pprow['recv_fac_id'] .              // MSH-6: Receiving Facility
         $d1 . date('YmdHis', $today) .             // MSH-7: Date/Time of Message
-        $d1 .                                      // MSH-8: Security
+        $d1 . ($pprow['api_key_value'] ?? '') .    // MSH-8: Security (API Key)
         $d1 . 'ADT' . $d2 . $event_type .         // MSH-9: Message Type (ADT^A04/A08/A11)
         $d1 . $msgid .                             // MSH-10: Message Control ID
         $d1 . $pprow['DorP'] .                     // MSH-11: Processing ID

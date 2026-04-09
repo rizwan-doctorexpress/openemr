@@ -225,7 +225,7 @@ function gen_hl7_order($orderid, &$out)
     $d1 . $porow['recv_app_id'] .   // Receiving Application ID
     $d1 . $porow['recv_fac_id'] .   // Receiving Facility ID
     $d1 . date('YmdHis', $today) .  // Date and time of this message
-    $d1 .
+    $d1 . ($porow['api_key_value'] ?? '') . // Security (API Key)
     $d1 . 'ORM' . $d2 . 'O01' .     // Message Type
     $d1 . str_pad((string)$orderid, 4, "0", STR_PAD_LEFT) .  // Unique Message Number
     $d1 . $porow['DorP'] .          // D=Debugging, P=Production
@@ -649,6 +649,11 @@ function send_hl7_order($ppid, $out, $audit_event_type = 'proc_order_xmit')
 
         if (!empty($pprow['login']) && !empty($pprow['password'])) {
             $options['auth'] = [$pprow['login'], $pprow['password']];
+        }
+
+        if (!empty($pprow['api_key_value'])) {
+            $headerName = !empty($pprow['api_key_name']) ? $pprow['api_key_name'] : 'X-API-Key';
+            $options['headers'][$headerName] = $pprow['api_key_value'];
         }
 
         try {

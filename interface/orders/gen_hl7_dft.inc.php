@@ -127,7 +127,7 @@ function gen_hl7_dft($pid, $encounter_id, $ppid, &$out)
         $d1 . $pprow['recv_app_id'] .              // MSH-5: Receiving Application
         $d1 . $pprow['recv_fac_id'] .              // MSH-6: Receiving Facility
         $d1 . date('YmdHis', $today) .             // MSH-7: Date/Time of Message
-        $d1 .                                      // MSH-8: Security
+        $d1 . ($pprow['api_key_value'] ?? '') .    // MSH-8: Security (API Key)
         $d1 . 'DFT' . $d2 . 'P03' .               // MSH-9: Message Type (DFT^P03)
         $d1 . $msgid .                             // MSH-10: Message Control ID
         $d1 . $pprow['DorP'] .                     // MSH-11: Processing ID

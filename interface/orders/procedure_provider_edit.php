@@ -126,6 +126,8 @@ function onvalue($name)
             "remote_host = " . invalue('form_remote_host') . ", " .
             "login = " . invalue('form_login') . ", " .
             "password = " . invalue('form_password') . ", " .
+            "api_key_name = " . invalue('form_api_key_name') . ", " .
+            "api_key_value = " . invalue('form_api_key_value') . ", " .
             "orders_path = " . invalue('form_orders_path') . ", " .
             "results_path = " . invalue('form_results_path') . ", " .
             "notes = " . invalue('form_notes') . ", " .
@@ -422,6 +424,30 @@ function onvalue($name)
                             <a href="#login_info" data-toggle="collapse" class="oe-pull-away"><i class="fa fa-times oe-help-x" aria-hidden="true"></i></a>
                             <p><?php echo xlt("Login - details are only required if you are connecting to a facility using the SFTP protocol or using Webhook (HTTP Post) with Basic Authentication"); ?></p>
                             <p><?php echo xlt("Type in the username and password provided by the facility"); ?></p>
+                        </div>
+                    </div>
+                </div>
+                <div class="row mt-3">
+                    <div class="col-12">
+                        <div class="clearfix">
+                            <div class="col-sm-12 label-div">
+                                <label class="col-form-label" for="form_api_key_name"><?php echo xlt('API Key'); ?>:</label> <a href="#api_key_info" class="info-anchor icon-tooltip" data-toggle="collapse"><i class="fa fa-question-circle" aria-hidden="true"></i></a>
+                            </div>
+                            <div class="row col-12">
+                                <div class="col-sm-6">
+                                    <input type='text' name='form_api_key_name' id='form_api_key_name' maxlength='255' value='<?php echo attr($row['api_key_name'] ?? ''); ?>' placeholder='<?php echo xla('Enter Key Name'); ?>' class='form-control' />
+                                </div>
+                                <div class="col-sm-6">
+                                    <input type='text' name='form_api_key_value' id='form_api_key_value' maxlength='255' value='<?php echo attr($row['api_key_value'] ?? ''); ?>' placeholder='<?php echo xla('Enter Key Value'); ?>' class='form-control' />
+                                </div>
+                            </div>
+                        </div>
+                        <div id="api_key_info" class="collapse">
+                            <a href="#api_key_info" data-toggle="collapse" class="oe-pull-away"><i class="fa fa-times oe-help-x" aria-hidden="true"></i></a>
+                            <p><?php echo xlt("API Key - optional key sent with outbound HL7 messages for authentication"); ?></p>
+                            <p><?php echo xlt("Key Name is the HTTP header name used for Webhook (e.g., X-API-Key). Key Value is the secret."); ?></p>
+                            <p><?php echo xlt("For MLLP, the value is placed in MSH-8 (Security field). For Webhook (HTTP Post), it is sent as a custom HTTP header using the key name and value."); ?></p>
+                            <p><?php echo xlt("The receiving system (e.g., Mirth Connect / OIE) validates this key and rejects messages without a valid key."); ?></p>
                         </div>
                     </div>
                 </div>

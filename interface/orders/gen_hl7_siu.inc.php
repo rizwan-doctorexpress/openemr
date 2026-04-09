@@ -117,7 +117,7 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
         $d1 . $pprow['recv_app_id'] .              // MSH-5: Receiving Application
         $d1 . $pprow['recv_fac_id'] .              // MSH-6: Receiving Facility
         $d1 . date('YmdHis', $today) .             // MSH-7: Date/Time of Message
-        $d1 .                                      // MSH-8: Security
+        $d1 . ($pprow['api_key_value'] ?? '') .    // MSH-8: Security (API Key)
         $d1 . 'SIU' . $d2 . $event_type .         // MSH-9: Message Type (SIU^S12/S13/S15)
         $d1 . $msgid .                             // MSH-10: Message Control ID
         $d1 . $pprow['DorP'] .                     // MSH-11: Processing ID
