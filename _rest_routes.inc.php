@@ -9334,7 +9334,21 @@ RestConfig::$FHIR_ROUTE_MAP = array(
                     'id' => (int)$row['id'],
                     'name' => $row['name'],
                     'has_children' => $hasChildren,
-                    'codes' => $row['codes'] ?: null,
+                ];
+            }
+
+            // Get files in this category
+            $fileRows = sqlStatement(
+                "SELECT d.id, d.name AS title FROM documents d " .
+                "INNER JOIN categories_to_documents ctd ON ctd.document_id = d.id " .
+                "WHERE ctd.category_id = ? AND d.deleted = 0 ORDER BY d.name",
+                [$catId]
+            );
+            $files = [];
+            while ($row = sqlFetchArray($fileRows)) {
+                $files[] = [
+                    'id' => (int)$row['id'],
+                    'title' => $row['title'],
                 ];
             }
 
@@ -9343,6 +9357,7 @@ RestConfig::$FHIR_ROUTE_MAP = array(
                 'id' => (int)$cat['id'],
                 'name' => $cat['name'],
                 'children' => $children,
+                'files' => $files,
             ];
         }
 
