@@ -9314,26 +9314,17 @@ RestConfig::$FHIR_ROUTE_MAP = array(
     'GET /fhir/DocumentReference/categories' => function (HttpRestRequest $request) {
         $catId = isset($_GET['id']) ? (int)$_GET['id'] : 0;
 
-        // If ?id= is provided, return that specific category with children
+        // If ?id= is provided, return that category and its direct children
         if ($catId > 0) {
-            $cat = sqlQuery("SELECT id, name, parent, lft, rght, codes FROM categories WHERE id = ?", [$catId]);
+            $cat = sqlQuery("SELECT id, name FROM categories WHERE id = ?", [$catId]);
             if (empty($cat)) {
                 http_response_code(404);
                 return ['error' => 'Category not found'];
             }
 
-            // Get parent info if not root
-            $parentInfo = null;
-            if ((int)$cat['parent'] > 0 && (int)$cat['parent'] !== 1) {
-                $parentRow = sqlQuery("SELECT id, name FROM categories WHERE id = ?", [$cat['parent']]);
-                if ($parentRow) {
-                    $parentInfo = ['id' => (int)$parentRow['id'], 'name' => $parentRow['name']];
-                }
-            }
-
             // Get direct children
             $childRows = sqlStatement(
-                "SELECT id, name, parent, lft, rght, codes FROM categories WHERE parent = ? ORDER BY lft",
+                "SELECT id, name, lft, rght, codes FROM categories WHERE parent = ? ORDER BY name",
                 [$catId]
             );
             $children = [];
@@ -9342,24 +9333,6 @@ RestConfig::$FHIR_ROUTE_MAP = array(
                 $children[] = [
                     'id' => (int)$row['id'],
                     'name' => $row['name'],
-                    'parent' => (int)$row['parent'],
-                    'has_children' => $hasChildren,
-                    'codes' => $row['codes'] ?: null,
-                ];
-            }
-
-            // Get all descendants using MPPT
-            $descRows = sqlStatement(
-                "SELECT id, name, parent, lft, rght, codes FROM categories WHERE lft > ? AND rght < ? ORDER BY lft",
-                [$cat['lft'], $cat['rght']]
-            );
-            $descendants = [];
-            while ($row = sqlFetchArray($descRows)) {
-                $hasChildren = ((int)$row['rght'] - (int)$row['lft']) > 1;
-                $descendants[] = [
-                    'id' => (int)$row['id'],
-                    'name' => $row['name'],
-                    'parent' => (int)$row['parent'],
                     'has_children' => $hasChildren,
                     'codes' => $row['codes'] ?: null,
                 ];
@@ -9367,20 +9340,15 @@ RestConfig::$FHIR_ROUTE_MAP = array(
 
             http_response_code(200);
             return [
-                'category' => [
-                    'id' => (int)$cat['id'],
-                    'name' => $cat['name'],
-                    'parent' => $parentInfo,
-                    'codes' => $cat['codes'] ?: null,
-                ],
+                'id' => (int)$cat['id'],
+                'name' => $cat['name'],
                 'children' => $children,
-                'all_descendants' => $descendants,
             ];
         }
 
-        // No ?id= param → return all categories flat list
+        // No ?id= param → return all top-level category folders (parent=1), no subfolders
         $categories = sqlStatement(
-            "SELECT id, name, parent, lft, rght, codes FROM categories WHERE name != 'Categories' ORDER BY lft"
+            "SELECT id, name, lft, rght, codes FROM categories WHERE parent = 1 ORDER BY name"
         );
         $result = [];
         while ($row = sqlFetchArray($categories)) {
@@ -9388,7 +9356,6 @@ RestConfig::$FHIR_ROUTE_MAP = array(
             $result[] = [
                 'id' => (int)$row['id'],
                 'name' => $row['name'],
-                'parent' => (int)$row['parent'],
                 'has_children' => $hasChildren,
                 'codes' => $row['codes'] ?: null,
             ];
