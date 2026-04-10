@@ -104,20 +104,41 @@ All search endpoints return a FHIR Bundle of DocumentReference resources.
 GET /fhir/DocumentReference/categories
 ```
 
+Returns all top-level category folders (no subfolders). Folders that contain subfolders have `has_children: true`.
+
 **Response:**
 ```json
 {
   "categories": [
-    {"id": 2, "name": "Lab Report", "codes": null},
-    {"id": 3, "name": "Medical Record", "codes": null},
-    {"id": 50, "name": "Chart Documents", "codes": "CD"},
-    {"id": 49, "name": "Lab Results", "codes": "LR"}
+    {"id": 2, "name": "Lab Report", "has_children": false, "codes": null},
+    {"id": 3, "name": "Medical Record", "has_children": false, "codes": null},
+    {"id": 4, "name": "Patient Information", "has_children": true, "codes": null},
+    {"id": 50, "name": "Chart Documents", "has_children": false, "codes": "CD"}
   ],
-  "total": 58
+  "total": 39
 }
 ```
 
 Use the `name` field when uploading documents (in `category[0].text`). The `id` is the internal OpenEMR category ID.
+
+### Get Category Children
+```
+GET /fhir/DocumentReference/categories?id={categoryId}
+```
+
+Returns a specific category and its direct children. Use this to drill into folders where `has_children: true`.
+
+**Response:**
+```json
+{
+  "id": 4,
+  "name": "Patient Information",
+  "children": [
+    {"id": 5, "name": "Patient ID card", "has_children": false, "codes": null},
+    {"id": 10, "name": "Patient Photograph", "has_children": false, "codes": null}
+  ]
+}
+```
 
 ### Download Document Content (GET Binary)
 ```
