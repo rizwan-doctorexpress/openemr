@@ -1,0 +1,108 @@
+name: Deploy to QA
+
+on:
+  push:
+    branches: [ qa ]
+
+jobs:
+  backup:
+    name: Backup Current Codebase
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Backup main codebase on server
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ secrets.SERVER_PORT }}
+          script: |
+            set -e
+            QA_DIR="/opt/qa-custom-openemr"
+            TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+
+            echo "=== Backup current main codebase ==="
+            if [ -d "$QA_DIR/main" ] && [ "$(ls -A $QA_DIR/main 2>/dev/null)" ]; then
+              tar -czf "$QA_DIR/backups/qa-custom-emr_${TIMESTAMP}.tar.gz" -C "$QA_DIR/main" .
+              echo "Backup created: qa-custom-emr_${TIMESTAMP}.tar.gz"
+            else
+              echo "No existing code in main, skipping backup"
+            fi
+
+            echo "=== Keep only last 5 backups ==="
+            ls -tp "$QA_DIR/backups/"*.tar.gz 2>/dev/null | tail -n +6 | xargs -r rm --
+
+            echo "Backup step complete!"
+
+  deploy:
+    name: Deploy QA to Contabo VPS
+    runs-on: ubuntu-latest
+    needs: backup
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Copy files to incoming via SSH
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ secrets.SERVER_PORT }}
+          source: "./"
+          target: "/opt/qa-custom-openemr/incoming"
+
+      - name: Deploy from incoming to main
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ secrets.SERVER_PORT }}
+          script: |
+            set -e
+            QA_DIR="/opt/qa-custom-openemr"
+
+            echo "=== Stop Docker containers ==="
+            if [ -f "$QA_DIR/main/docker/development-easy/docker-compose.qa.yml" ]; then
+              docker compose -f "$QA_DIR/main/docker/development-easy/docker-compose.qa.yml" -p openemr-qa down || true
+            fi
+
+            echo "=== Clean existing code in main ==="
+            rm -rf "$QA_DIR/main"/*
+            rm -rf "$QA_DIR/main"/.[!.]* 2>/dev/null || true
+
+            echo "=== Copy code from incoming to main ==="
+            cp -a "$QA_DIR/incoming/." "$QA_DIR/main/"
+
+            echo "=== Start Docker containers ==="
+            cd "$QA_DIR/main"
+            docker compose -f docker/development-easy/docker-compose.qa.yml -p openemr-qa up -d
+
+            echo "QA deployment complete!"
+
+  cleanup:
+    name: Clean Incoming Folder
+    runs-on: ubuntu-latest
+    needs: deploy
+    if: always()
+
+    steps:
+      - name: Clean incoming folder on server
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ secrets.SERVER_PORT }}
+          script: |
+            set -e
+            QA_DIR="/opt/qa-custom-openemr"
+
+            echo "=== Clean incoming folder ==="
+            rm -rf "$QA_DIR/incoming"/*
+            rm -rf "$QA_DIR/incoming"/.[!.]* 2>/dev/null || true
+
+            echo "Incoming folder cleaned!"
