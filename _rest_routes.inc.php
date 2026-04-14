@@ -9379,6 +9379,180 @@ RestConfig::$FHIR_ROUTE_MAP = array(
         return ['categories' => $result, 'total' => count($result)];
     },
 
+    // Practitioner Availability Slots — weekly calendar view with booked/free slots
+    // GET /fhir/Slot?practitioner={uuid}&start=YYYY-MM-DD&end=YYYY-MM-DD
+    'GET /fhir/Slot' => function (HttpRestRequest $request) {
+        require_once(__DIR__ . '/library/appointments.inc.php');
+
+        // --- Validate required parameters ---
+        $practitionerUuid = $_GET['practitioner'] ?? '';
+        $startDate = $_GET['start'] ?? '';
+        $endDate = $_GET['end'] ?? '';
+
+        if (empty($practitionerUuid)) {
+            http_response_code(400);
+            return ['error' => 'Missing required parameter: practitioner (UUID)'];
+        }
+        if (empty($startDate) || empty($endDate)) {
+            http_response_code(400);
+            return ['error' => 'Missing required parameters: start and end (YYYY-MM-DD)'];
+        }
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $startDate) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $endDate)) {
+            http_response_code(400);
+            return ['error' => 'Invalid date format. Use YYYY-MM-DD.'];
+        }
+        if ($endDate < $startDate) {
+            http_response_code(400);
+            return ['error' => 'end date must be on or after start date.'];
+        }
+
+        $startTs = strtotime($startDate);
+        $endTs = strtotime($endDate);
+        $daySpan = ($endTs - $startTs) / 86400 + 1;
+        if ($daySpan > 31) {
+            http_response_code(400);
+            return ['error' => 'Date range must not exceed 31 days.'];
+        }
+
+        // --- Resolve practitioner UUID to users.id ---
+        $cleanUuid = str_replace('-', '', $practitionerUuid);
+        $userRow = sqlQuery(
+            "SELECT id, fname, lname, mname FROM users WHERE uuid = UNHEX(?)",
+            [$cleanUuid]
+        );
+        if (empty($userRow)) {
+            http_response_code(404);
+            return ['error' => 'Practitioner not found for UUID: ' . $practitionerUuid];
+        }
+        $providerId = (int) $userRow['id'];
+        $providerName = trim($userRow['fname'] . ' ' . ($userRow['mname'] ? $userRow['mname'] . ' ' : '') . $userRow['lname']);
+
+        // --- Slot configuration from globals ---
+        $slotSizeMins = (int) ($GLOBALS['calendar_interval'] ?? 15);
+        if ($slotSizeMins <= 0) {
+            $slotSizeMins = 15;
+        }
+        $slotsecs = $slotSizeMins * 60;
+        $scheduleStart = (int) ($GLOBALS['schedule_start'] ?? 8);  // hour of day
+        $scheduleEnd   = (int) ($GLOBALS['schedule_end'] ?? 17);   // hour of day
+
+        // --- Fetch all events for the date range using existing library ---
+        // fetchEvents needs the end date to be the day AFTER the last included date for its range logic
+        $fetchEndDate = date('Y-m-d', strtotime($endDate . ' +1 day'));
+        $sqlBindArray = [];
+        $where = " AND e.pc_aid = ?";
+        array_push($sqlBindArray, $providerId);
+        $allEvents = fetchEvents($startDate, $fetchEndDate, $where, null, false, 0, $sqlBindArray);
+
+        // --- Build slot arrays day by day ---
+        $days = [];
+        $totalTotal = 0;
+        $totalFree = 0;
+        $totalBooked = 0;
+
+        $slotsPerDay = (int) (86400 / $slotsecs);
+        $schedStartSlot = (int) (($scheduleStart * 3600) / $slotsecs);
+        $schedEndSlot = (int) (($scheduleEnd * 3600) / $slotsecs);
+
+        for ($d = 0; $d < $daySpan; $d++) {
+            $currentDate = date('Y-m-d', strtotime($startDate . " +{$d} days"));
+            $dayOfWeek = date('l', strtotime($currentDate));
+
+            // Initialize booked flags for schedule hours (all false = available)
+            $dayStartSec = strtotime($currentDate . ' 00:00:00');
+            $bookedSlots = array_pad([], $slotsPerDay, false);
+
+            // Mark slots that have actual patient appointments as booked
+            foreach ($allEvents as $event) {
+                $eventDate = $event['pc_eventDate'] ?? '';
+                if ($eventDate !== $currentDate) {
+                    continue;
+                }
+
+                $catid = (int) ($event['pc_catid'] ?? 0);
+                // Skip In Office (2) and Out of Office (3) — those aren't real appointments
+                if ($catid == 2 || $catid == 3) {
+                    continue;
+                }
+
+                $startTime = $event['pc_startTime'] ?? '00:00:00';
+                $duration = (int) ($event['pc_duration'] ?? 0);
+
+                $eventStartSec = strtotime($currentDate . ' ' . $startTime);
+                $slotIndex = (int) (($eventStartSec - $dayStartSec) / $slotsecs);
+                $slotEndIndex = (int) (($duration + $slotsecs - 1) / $slotsecs) + $slotIndex;
+                if ($slotEndIndex > $slotsPerDay) {
+                    $slotEndIndex = $slotsPerDay;
+                }
+                if ($slotEndIndex <= $slotIndex) {
+                    $slotEndIndex = $slotIndex + 1;
+                }
+
+                for ($i = $slotIndex; $i < $slotEndIndex; $i++) {
+                    if ($i >= 0 && $i < $slotsPerDay) {
+                        $bookedSlots[$i] = true;
+                    }
+                }
+            }
+
+            // Build all schedule hour slots with booked status
+            $daySlots = [];
+            $dayFree = 0;
+            $dayBooked = 0;
+
+            for ($i = $schedStartSlot; $i < $schedEndSlot; $i++) {
+                $booked = $bookedSlots[$i];
+                $slotStartSec = $i * $slotsecs;
+                $slotEndSec = ($i + 1) * $slotsecs;
+
+                $daySlots[] = [
+                    'start' => gmdate('H:i', $slotStartSec),
+                    'end' => gmdate('H:i', $slotEndSec),
+                    'booked' => $booked,
+                ];
+
+                if ($booked) {
+                    $dayBooked++;
+                } else {
+                    $dayFree++;
+                }
+            }
+
+            $dayTotal = count($daySlots);
+            $totalTotal += $dayTotal;
+            $totalFree += $dayFree;
+            $totalBooked += $dayBooked;
+
+            $days[] = [
+                'date' => $currentDate,
+                'day' => $dayOfWeek,
+                'slots' => $daySlots,
+                'summary' => [
+                    'total' => $dayTotal,
+                    'free' => $dayFree,
+                    'booked' => $dayBooked,
+                ],
+            ];
+        }
+
+        http_response_code(200);
+        return [
+            'practitioner' => [
+                'uuid' => $practitionerUuid,
+                'name' => $providerName,
+            ],
+            'start_date' => $startDate,
+            'end_date' => $endDate,
+            'slot_duration_minutes' => $slotSizeMins,
+            'days' => $days,
+            'total_summary' => [
+                'total' => $totalTotal,
+                'free' => $totalFree,
+                'booked' => $totalBooked,
+            ],
+        ];
+    },
+
     // Multipart file upload route - accepts form-data with file picker (for Postman/testing)
     // Fields: file (file), patient (patient UUID), category (optional), title (optional)
     'POST /fhir/DocumentReference/upload' => function (HttpRestRequest $request) {

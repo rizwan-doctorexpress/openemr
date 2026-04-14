@@ -423,6 +423,7 @@ class ScopeRepository implements ScopeRepositoryInterface
             "user/RelatedPerson.read",
             "user/RelatedPerson.write",
             "user/Schedule.read",
+            "user/Slot.read",
             "user/ServiceRequest.read",
             "user/ValueSet.read",
         ];
