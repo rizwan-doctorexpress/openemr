@@ -9308,47 +9308,57 @@ RestConfig::$FHIR_ROUTE_MAP = array(
         return $return;
     },
 
-    // Document categories with hierarchy (must be before :uuid to avoid capture)
-    // GET /fhir/DocumentReference/categories         → all categories (flat list with parent IDs)
-    // GET /fhir/DocumentReference/categories?id=6    → specific category + its children & descendants
+    // ─── Document Category CRUD ─────────────────────────────────────────
+    // GET returns plain JSON (Echelon-mapped format).
+    // POST/PUT/DELETE use FHIR List resources and OperationOutcome.
+    //
+    // GET  /fhir/DocumentReference/categories          → {categories: [...], total: N}
+    // GET  /fhir/DocumentReference/categories?id=6     → {id, name, children, files}
+    // POST /fhir/DocumentReference/categories          → create (accepts FHIR List)
+    // PUT  /fhir/DocumentReference/categories          → update (accepts FHIR List)
+    // DELETE /fhir/DocumentReference/categories?id=15  → FHIR OperationOutcome
+    // ─────────────────────────────────────────────────────────────────────
+
     'GET /fhir/DocumentReference/categories' => function (HttpRestRequest $request) {
         $catId = isset($_GET['id']) ? (int)$_GET['id'] : 0;
 
-        // If ?id= is provided, return that category and its direct children
+        // If ?id= is provided, return that single category with children and files
         if ($catId > 0) {
-            $cat = sqlQuery("SELECT id, name FROM categories WHERE id = ?", [$catId]);
+            $cat = sqlQuery(
+                "SELECT id, name, parent, value, aco_spec, codes, lft, rght FROM categories WHERE id = ?",
+                [$catId]
+            );
             if (empty($cat)) {
                 http_response_code(404);
                 return ['error' => 'Category not found'];
             }
 
-            // Get direct children
+            // Child categories
+            $children = [];
             $childRows = sqlStatement(
-                "SELECT id, name, lft, rght, codes FROM categories WHERE parent = ? ORDER BY name",
+                "SELECT id, name, lft, rght FROM categories WHERE parent = ? ORDER BY name",
                 [$catId]
             );
-            $children = [];
             while ($row = sqlFetchArray($childRows)) {
-                $hasChildren = ((int)$row['rght'] - (int)$row['lft']) > 1;
                 $children[] = [
                     'id' => (int)$row['id'],
                     'name' => $row['name'],
-                    'has_children' => $hasChildren,
+                    'has_children' => ($row['rght'] - $row['lft'] > 1),
                 ];
             }
 
-            // Get files in this category
+            // Files (documents) in this category
+            $files = [];
             $fileRows = sqlStatement(
                 "SELECT d.id, d.name AS title FROM documents d " .
                 "INNER JOIN categories_to_documents ctd ON ctd.document_id = d.id " .
                 "WHERE ctd.category_id = ? AND d.deleted = 0 ORDER BY d.name",
                 [$catId]
             );
-            $files = [];
             while ($row = sqlFetchArray($fileRows)) {
                 $files[] = [
                     'id' => (int)$row['id'],
-                    'title' => $row['title'],
+                    'name' => $row['title'],
                 ];
             }
 
@@ -9361,28 +9371,447 @@ RestConfig::$FHIR_ROUTE_MAP = array(
             ];
         }
 
-        // No ?id= param → return all top-level category folders (parent=1), no subfolders
+        // No ?id= param → return all categories (flat list)
         $categories = sqlStatement(
-            "SELECT id, name, lft, rght, codes FROM categories WHERE parent = 1 ORDER BY name"
+            "SELECT id, name, lft, rght, codes FROM categories ORDER BY name"
         );
-        $result = [];
+        $catList = [];
         while ($row = sqlFetchArray($categories)) {
-            $hasChildren = ((int)$row['rght'] - (int)$row['lft']) > 1;
-            $result[] = [
+            $catList[] = [
                 'id' => (int)$row['id'],
                 'name' => $row['name'],
-                'has_children' => $hasChildren,
-                'codes' => $row['codes'] ?: null,
+                'has_children' => ($row['rght'] - $row['lft'] > 1),
+                'codes' => $row['codes'] ?? '',
             ];
         }
         http_response_code(200);
-        return ['categories' => $result, 'total' => count($result)];
+        return [
+            'categories' => $catList,
+            'total' => count($catList),
+        ];
     },
 
-    // Practitioner Availability Slots — weekly calendar view with booked/free slots
+    // POST /fhir/DocumentReference/categories — Create a new document category
+    // Accepts a FHIR List resource; returns the created List resource (201)
+    'POST /fhir/DocumentReference/categories' => function (HttpRestRequest $request) {
+        RestConfig::authorization_check("patients", "docs");
+
+        $data = json_decode(file_get_contents('php://input'), true);
+        if (empty($data) || !is_array($data)) {
+            http_response_code(400);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'invalid',
+                    'diagnostics' => 'Invalid or missing JSON body. Expected a FHIR List resource.',
+                ]],
+            ];
+        }
+
+        // --- Parse FHIR List fields ---
+        $name = trim($data['title'] ?? '');
+        $codes = '';
+        $parentId = 0;
+        $acoSpec = 'patients|docs';
+        $value = '';
+
+        // Parse code → OpenEMR codes string (e.g. "LOINC:LP29684-5")
+        if (!empty($data['code']['coding'][0])) {
+            $coding = $data['code']['coding'][0];
+            $reverseSystemMap = [
+                'http://loinc.org' => 'LOINC',
+                'http://snomed.info/sct' => 'SNOMED',
+                'http://hl7.org/fhir/sid/icd-10-cm' => 'ICD10',
+                'http://www.ama-assn.org/go/cpt' => 'CPT4',
+            ];
+            $prefix = $reverseSystemMap[$coding['system']] ?? $coding['system'] ?? '';
+            $codeVal = $coding['code'] ?? '';
+            $codes = $prefix !== '' && $codeVal !== '' ? "{$prefix}:{$codeVal}" : $codeVal;
+        } elseif (!empty($data['code']['text'])) {
+            $codes = $data['code']['text'];
+        }
+
+        // Parse extensions (parent_id, aco_spec, value)
+        foreach ($data['extension'] ?? [] as $ext) {
+            $url = $ext['url'] ?? '';
+            if ($url === 'http://openemr.org/fhir/StructureDefinition/category-parent-id') {
+                $parentId = (int)($ext['valueInteger'] ?? 0);
+            } elseif ($url === 'http://openemr.org/fhir/StructureDefinition/category-aco-spec') {
+                $acoSpec = $ext['valueString'] ?? 'patients|docs';
+            } elseif ($url === 'http://openemr.org/fhir/StructureDefinition/category-value') {
+                $value = $ext['valueString'] ?? '';
+            }
+        }
+
+        // --- Validation ---
+        if ($name === '') {
+            http_response_code(400);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'required',
+                    'diagnostics' => 'title is required and must be non-empty',
+                ]],
+            ];
+        }
+        if ($parentId <= 0) {
+            http_response_code(400);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'required',
+                    'diagnostics' => 'Extension category-parent-id is required and must be a positive integer',
+                ]],
+            ];
+        }
+
+        $parent = sqlQuery("SELECT id FROM categories WHERE id = ?", [$parentId]);
+        if (empty($parent)) {
+            http_response_code(404);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'not-found',
+                    'diagnostics' => "Parent category {$parentId} does not exist",
+                ]],
+            ];
+        }
+
+        // Check for duplicate name under same parent (avoid die() in Tree::add_node)
+        $dup = sqlQuery("SELECT id FROM categories WHERE parent = ? AND name = ?", [$parentId, $name]);
+        if (!empty($dup)) {
+            http_response_code(409);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'duplicate',
+                    'diagnostics' => "A category named '{$name}' already exists under parent {$parentId}",
+                ]],
+            ];
+        }
+
+        require_once(__DIR__ . '/library/classes/Tree.class.php');
+        require_once(__DIR__ . '/library/classes/CategoryTree.class.php');
+        $ct = new CategoryTree(1);
+        $newId = $ct->add_node($parentId, $name, $value, $acoSpec, $codes);
+
+        // Return the created resource as a FHIR List
+        $created = sqlQuery(
+            "SELECT id, name, parent, value, aco_spec, codes FROM categories WHERE id = ?",
+            [$newId]
+        );
+        $resource = [
+            'resourceType' => 'List',
+            'id' => (string)$newId,
+            'status' => 'current',
+            'mode' => 'working',
+            'title' => $created['name'],
+            'extension' => [
+                [
+                    'url' => 'http://openemr.org/fhir/StructureDefinition/category-parent-id',
+                    'valueInteger' => (int)$created['parent'],
+                ],
+            ],
+        ];
+        if (!empty($created['aco_spec'])) {
+            $resource['extension'][] = [
+                'url' => 'http://openemr.org/fhir/StructureDefinition/category-aco-spec',
+                'valueString' => $created['aco_spec'],
+            ];
+        }
+        if (!empty($created['codes'])) {
+            $parts = explode(':', $created['codes'], 2);
+            $systemMap = [
+                'LOINC' => 'http://loinc.org',
+                'SNOMED' => 'http://snomed.info/sct',
+                'SNOMED-CT' => 'http://snomed.info/sct',
+                'ICD10' => 'http://hl7.org/fhir/sid/icd-10-cm',
+                'CPT4' => 'http://www.ama-assn.org/go/cpt',
+            ];
+            $system = $systemMap[strtoupper($parts[0])] ?? $parts[0];
+            $code = $parts[1] ?? $parts[0];
+            $resource['code'] = [
+                'coding' => [['system' => $system, 'code' => $code]],
+                'text' => $created['codes'],
+            ];
+        }
+
+        http_response_code(201);
+        return $resource;
+    },
+
+    // PUT /fhir/DocumentReference/categories — Update an existing document category
+    // Accepts a FHIR List resource (with id); returns the updated List resource (200)
+    'PUT /fhir/DocumentReference/categories' => function (HttpRestRequest $request) {
+        RestConfig::authorization_check("patients", "docs");
+
+        $data = json_decode(file_get_contents('php://input'), true);
+        if (empty($data) || !is_array($data)) {
+            http_response_code(400);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'invalid',
+                    'diagnostics' => 'Invalid or missing JSON body. Expected a FHIR List resource.',
+                ]],
+            ];
+        }
+
+        // --- Parse FHIR List fields ---
+        $id = isset($data['id']) ? (int)$data['id'] : 0;
+        $name = trim($data['title'] ?? '');
+        $codes = '';
+        $acoSpec = 'patients|docs';
+        $value = '';
+
+        // Parse code
+        if (!empty($data['code']['coding'][0])) {
+            $coding = $data['code']['coding'][0];
+            $reverseSystemMap = [
+                'http://loinc.org' => 'LOINC',
+                'http://snomed.info/sct' => 'SNOMED',
+                'http://hl7.org/fhir/sid/icd-10-cm' => 'ICD10',
+                'http://www.ama-assn.org/go/cpt' => 'CPT4',
+            ];
+            $prefix = $reverseSystemMap[$coding['system']] ?? $coding['system'] ?? '';
+            $codeVal = $coding['code'] ?? '';
+            $codes = $prefix !== '' && $codeVal !== '' ? "{$prefix}:{$codeVal}" : $codeVal;
+        } elseif (!empty($data['code']['text'])) {
+            $codes = $data['code']['text'];
+        }
+
+        // Parse extensions
+        foreach ($data['extension'] ?? [] as $ext) {
+            $url = $ext['url'] ?? '';
+            if ($url === 'http://openemr.org/fhir/StructureDefinition/category-aco-spec') {
+                $acoSpec = $ext['valueString'] ?? 'patients|docs';
+            } elseif ($url === 'http://openemr.org/fhir/StructureDefinition/category-value') {
+                $value = $ext['valueString'] ?? '';
+            }
+        }
+
+        // --- Validation ---
+        if ($id <= 0) {
+            http_response_code(400);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'required',
+                    'diagnostics' => 'Resource id is required and must be a positive integer',
+                ]],
+            ];
+        }
+        if ($name === '') {
+            http_response_code(400);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'required',
+                    'diagnostics' => 'title is required and must be non-empty',
+                ]],
+            ];
+        }
+        if ($id === 1) {
+            http_response_code(403);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'business-rule',
+                    'diagnostics' => 'Cannot modify the root category',
+                ]],
+            ];
+        }
+
+        $cat = sqlQuery("SELECT id, parent FROM categories WHERE id = ?", [$id]);
+        if (empty($cat)) {
+            http_response_code(404);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'not-found',
+                    'diagnostics' => 'Category not found',
+                ]],
+            ];
+        }
+
+        // Check for duplicate name among siblings (avoid die() in Tree::edit_node)
+        $dup = sqlQuery(
+            "SELECT id FROM categories WHERE parent = ? AND name = ? AND id != ?",
+            [$cat['parent'], $name, $id]
+        );
+        if (!empty($dup)) {
+            http_response_code(409);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'duplicate',
+                    'diagnostics' => "A sibling category named '{$name}' already exists",
+                ]],
+            ];
+        }
+
+        require_once(__DIR__ . '/library/classes/Tree.class.php');
+        require_once(__DIR__ . '/library/classes/CategoryTree.class.php');
+        $ct = new CategoryTree(1);
+        $ct->edit_node($id, $name, $value, $acoSpec, $codes);
+
+        // Return the updated resource as a FHIR List
+        $updated = sqlQuery(
+            "SELECT id, name, parent, value, aco_spec, codes FROM categories WHERE id = ?",
+            [$id]
+        );
+        $resource = [
+            'resourceType' => 'List',
+            'id' => (string)$id,
+            'status' => 'current',
+            'mode' => 'working',
+            'title' => $updated['name'],
+            'extension' => [
+                [
+                    'url' => 'http://openemr.org/fhir/StructureDefinition/category-parent-id',
+                    'valueInteger' => (int)$updated['parent'],
+                ],
+            ],
+        ];
+        if (!empty($updated['aco_spec'])) {
+            $resource['extension'][] = [
+                'url' => 'http://openemr.org/fhir/StructureDefinition/category-aco-spec',
+                'valueString' => $updated['aco_spec'],
+            ];
+        }
+        if (!empty($updated['codes'])) {
+            $parts = explode(':', $updated['codes'], 2);
+            $systemMap = [
+                'LOINC' => 'http://loinc.org',
+                'SNOMED' => 'http://snomed.info/sct',
+                'SNOMED-CT' => 'http://snomed.info/sct',
+                'ICD10' => 'http://hl7.org/fhir/sid/icd-10-cm',
+                'CPT4' => 'http://www.ama-assn.org/go/cpt',
+            ];
+            $system = $systemMap[strtoupper($parts[0])] ?? $parts[0];
+            $code = $parts[1] ?? $parts[0];
+            $resource['code'] = [
+                'coding' => [['system' => $system, 'code' => $code]],
+                'text' => $updated['codes'],
+            ];
+        }
+
+        http_response_code(200);
+        return $resource;
+    },
+
+    // DELETE /fhir/DocumentReference/categories?id= — Delete a document category
+    // Returns a FHIR OperationOutcome
+    'DELETE /fhir/DocumentReference/categories' => function (HttpRestRequest $request) {
+        RestConfig::authorization_check("patients", "docs");
+
+        $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
+        if ($id <= 0) {
+            http_response_code(400);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'required',
+                    'diagnostics' => 'id query parameter is required (e.g. ?id=15)',
+                ]],
+            ];
+        }
+        if ($id === 1) {
+            http_response_code(403);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'business-rule',
+                    'diagnostics' => 'Cannot delete the root category',
+                ]],
+            ];
+        }
+
+        $cat = sqlQuery("SELECT id, name, parent FROM categories WHERE id = ?", [$id]);
+        if (empty($cat)) {
+            http_response_code(404);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => 'not-found',
+                    'diagnostics' => 'Category not found',
+                ]],
+            ];
+        }
+
+        $catName = $cat['name'];
+        $parentId = (int)$cat['parent'];
+
+        // Count documents that will be reassigned
+        $docCount = sqlQuery(
+            "SELECT COUNT(*) AS cnt FROM categories_to_documents WHERE category_id = ?",
+            [$id]
+        );
+        $docsReassigned = (int)($docCount['cnt'] ?? 0);
+
+        // Reassign documents to parent category before deleting the node
+        if ($docsReassigned > 0) {
+            sqlStatement(
+                "UPDATE categories_to_documents SET category_id = ? WHERE category_id = ?",
+                [$parentId, $id]
+            );
+        }
+
+        // Delete the node (promotes children to parent, fixes MPTT boundaries)
+        require_once(__DIR__ . '/library/classes/Tree.class.php');
+        require_once(__DIR__ . '/library/classes/CategoryTree.class.php');
+        $ct = new CategoryTree(1);
+        $ct->delete_node($id);
+
+        $message = "Category '{$catName}' deleted successfully.";
+        if ($docsReassigned > 0) {
+            $message .= " {$docsReassigned} document(s) reassigned to parent category.";
+        }
+
+        http_response_code(200);
+        return [
+            'resourceType' => 'OperationOutcome',
+            'issue' => [[
+                'severity' => 'information',
+                'code' => 'informational',
+                'diagnostics' => $message,
+            ]],
+        ];
+    },
+
+    // Practitioner Availability Slots — daily calendar view with booked/free slots
     // GET /fhir/Slot?practitioner={uuid}&start=YYYY-MM-DD&end=YYYY-MM-DD
+    // Response: plain JSON with days/slots/summary (easy to read)
+    // Errors: FHIR OperationOutcome
     'GET /fhir/Slot' => function (HttpRestRequest $request) {
         require_once(__DIR__ . '/library/appointments.inc.php');
+
+        // --- Helper: FHIR OperationOutcome error ---
+        $fhirError = function ($httpCode, $fhirCode, $message) {
+            http_response_code($httpCode);
+            return [
+                'resourceType' => 'OperationOutcome',
+                'issue' => [[
+                    'severity' => 'error',
+                    'code' => $fhirCode,
+                    'diagnostics' => $message,
+                ]],
+            ];
+        };
 
         // --- Validate required parameters ---
         $practitionerUuid = $_GET['practitioner'] ?? '';
@@ -9390,28 +9819,23 @@ RestConfig::$FHIR_ROUTE_MAP = array(
         $endDate = $_GET['end'] ?? '';
 
         if (empty($practitionerUuid)) {
-            http_response_code(400);
-            return ['error' => 'Missing required parameter: practitioner (UUID)'];
+            return $fhirError(400, 'required', 'Missing required parameter: practitioner (UUID)');
         }
         if (empty($startDate) || empty($endDate)) {
-            http_response_code(400);
-            return ['error' => 'Missing required parameters: start and end (YYYY-MM-DD)'];
+            return $fhirError(400, 'required', 'Missing required parameters: start and end (YYYY-MM-DD)');
         }
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $startDate) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $endDate)) {
-            http_response_code(400);
-            return ['error' => 'Invalid date format. Use YYYY-MM-DD.'];
+            return $fhirError(400, 'invalid', 'Invalid date format. Use YYYY-MM-DD.');
         }
         if ($endDate < $startDate) {
-            http_response_code(400);
-            return ['error' => 'end date must be on or after start date.'];
+            return $fhirError(400, 'invalid', 'end date must be on or after start date.');
         }
 
         $startTs = strtotime($startDate);
         $endTs = strtotime($endDate);
         $daySpan = ($endTs - $startTs) / 86400 + 1;
         if ($daySpan > 31) {
-            http_response_code(400);
-            return ['error' => 'Date range must not exceed 31 days.'];
+            return $fhirError(400, 'business-rule', 'Date range must not exceed 31 days.');
         }
 
         // --- Resolve practitioner UUID to users.id ---
@@ -9421,8 +9845,7 @@ RestConfig::$FHIR_ROUTE_MAP = array(
             [$cleanUuid]
         );
         if (empty($userRow)) {
-            http_response_code(404);
-            return ['error' => 'Practitioner not found for UUID: ' . $practitionerUuid];
+            return $fhirError(404, 'not-found', 'Practitioner not found for UUID: ' . $practitionerUuid);
         }
         $providerId = (int) $userRow['id'];
         $providerName = trim($userRow['fname'] . ' ' . ($userRow['mname'] ? $userRow['mname'] . ' ' : '') . $userRow['lname']);
@@ -9437,7 +9860,6 @@ RestConfig::$FHIR_ROUTE_MAP = array(
         $scheduleEnd   = (int) ($GLOBALS['schedule_end'] ?? 17);   // hour of day
 
         // --- Fetch all events for the date range using existing library ---
-        // fetchEvents needs the end date to be the day AFTER the last included date for its range logic
         $fetchEndDate = date('Y-m-d', strtotime($endDate . ' +1 day'));
         $sqlBindArray = [];
         $where = " AND e.pc_aid = ?";
@@ -9537,12 +9959,17 @@ RestConfig::$FHIR_ROUTE_MAP = array(
 
         http_response_code(200);
         return [
-            'practitioner' => [
-                'uuid' => $practitionerUuid,
-                'name' => $providerName,
+            'resourceType' => 'Bundle',
+            'type' => 'searchset',
+            'total' => $totalTotal,
+            'schedule' => [
+                'reference' => 'Practitioner/' . $practitionerUuid,
+                'display' => $providerName,
             ],
-            'start_date' => $startDate,
-            'end_date' => $endDate,
+            'period' => [
+                'start' => $startDate,
+                'end' => $endDate,
+            ],
             'slot_duration_minutes' => $slotSizeMins,
             'days' => $days,
             'total_summary' => [
