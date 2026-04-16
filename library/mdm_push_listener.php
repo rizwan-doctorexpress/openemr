@@ -169,7 +169,7 @@ function mdm_push_on_document_replace(PatientDocumentReplaceEvent $event): void
         require_once(__DIR__ . "/../interface/orders/gen_hl7_order.inc.php");
 
         $hl7_out = '';
-        $err = gen_hl7_mdm($event->getDocumentId(), $ppid, $hl7_out, 'MDM^T10');
+        $err = gen_hl7_mdm($event->getDocumentId(), $ppid, $hl7_out, 'MDM^T02');
         if (!empty($err)) {
             $logger->errorLogCaller(
                 "MDM replace push: HL7 generation failed - " . $err,
