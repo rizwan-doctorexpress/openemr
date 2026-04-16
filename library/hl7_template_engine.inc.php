@@ -38,7 +38,8 @@ function build_mdm_placeholders($pdrow, $pprow, $doc, $urow, $cat_name, $cat_cod
     // Unique document ID
     $doc_uuid = $doc->get_uuid();
     if (!empty($doc_uuid)) {
-        $unique_doc_id = UuidRegistry::uuidToString($doc_uuid);
+        // Strip hyphens from UUID to stay within eCW's 35-char TXA.12 limit (32 chars vs 36 with hyphens)
+        $unique_doc_id = str_replace('-', '', UuidRegistry::uuidToString($doc_uuid));
     } else {
         $unique_doc_id = 'DOC-' . $document_id;
     }
