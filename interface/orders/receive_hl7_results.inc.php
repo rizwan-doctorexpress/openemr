@@ -142,7 +142,7 @@ function rhl7FlushMain(&$amain, $commentdelim = "\n")
 
 // Write the MDM document if appropriate.
 //
-function rhl7FlushMDM($patient_id, $mdm_docname, $mdm_datetime, $mdm_text, $mdm_category_id, $provider)
+function rhl7FlushMDM($patient_id, $mdm_docname, $mdm_datetime, $mdm_text, $mdm_category_id, $provider, $mdm_binary_data = null, $mdm_binary_ext = '', $mdm_binary_mime = '')
 {
     // Set flag to prevent MDM push listener from re-sending received documents
     $GLOBALS['_mdm_receiving_in_progress'] = true;
@@ -153,9 +153,21 @@ function rhl7FlushMDM($patient_id, $mdm_docname, $mdm_datetime, $mdm_text, $mdm_
         }
 
         $mdm_docname .= preg_replace('/[^0-9]/', '', $mdm_datetime);
-        $filename = $mdm_docname . '.txt';
-        $d = new Document();
-        $rc = $d->createDocument($patient_id, $mdm_category_id, $filename, 'text/plain', $mdm_text);
+
+        // Determine if binary or text document
+        if ($mdm_binary_data !== null && strlen($mdm_binary_data) > 0) {
+            // Binary document (PDF, image, etc.)
+            $filename = $mdm_docname . '.' . ($mdm_binary_ext ?: 'pdf');
+            $mimetype = $mdm_binary_mime ?: 'application/octet-stream';
+            $d = new Document();
+            $rc = $d->createDocument($patient_id, $mdm_category_id, $filename, $mimetype, $mdm_binary_data);
+        } else {
+            // Text document (existing behavior)
+            $filename = $mdm_docname . '.txt';
+            $d = new Document();
+            $rc = $d->createDocument($patient_id, $mdm_category_id, $filename, 'text/plain', $mdm_text);
+        }
+
         if (!$rc) {
             rhl7LogMsg(xl('Document created') . ": $filename", false);
             if ($provider) {
@@ -452,6 +464,19 @@ function getPerformingOrganizationDetails($obx23, $obx24, $obx25, $componentdeli
  */
 function match_patient($ptarr)
 {
+    // Check pubpid (External ID) first — strongest match when provided.
+    // Used for eCW account number matching via inbound MDM messages.
+    $in_pubpid = isset($ptarr['pubpid']) ? trim($ptarr['pubpid']) : '';
+    if ($in_pubpid !== '') {
+        $pubpid_res = sqlQuery(
+            "SELECT pid FROM patient_data WHERE pubpid IS NOT NULL AND pubpid != '' AND pubpid = ? LIMIT 1",
+            array($in_pubpid)
+        );
+        if (!empty($pubpid_res['pid'])) {
+            return intval($pubpid_res['pid']);
+        }
+    }
+
     $in_ss = str_replace('-', '', $ptarr['ss']);
     $in_fname = $ptarr['fname'];
     $in_lname = $ptarr['lname'];
@@ -795,6 +820,9 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
     $mdm_datetime = '';
     $mdm_docname = '';
     $mdm_text = '';
+    $mdm_binary_data = null;
+    $mdm_binary_ext = '';
+    $mdm_binary_mime = '';
 
     // Delimiters
     $d0 = "\r";
@@ -852,7 +880,10 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
                     $mdm_datetime,
                     $mdm_text,
                     $mdm_category_id,
-                    $oprow ? $oprow['username'] : 0
+                    $oprow ? $oprow['username'] : 0,
+                    $mdm_binary_data,
+                    $mdm_binary_ext,
+                    $mdm_binary_mime
                 );
                 if ($rc) {
                     return rhl7LogMsg($rc);
@@ -870,6 +901,9 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
                 $mdm_datetime = '';
                 $mdm_docname = '';
                 $mdm_text = '';
+                $mdm_binary_data = null;
+                $mdm_binary_ext = '';
+                $mdm_binary_mime = '';
             } elseif (strstr($a[8], "ORU")) { // Labcorp does not send trigger
                 $msgtype = 'ORU';
             } else {
@@ -1007,6 +1041,19 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
             $context = $a[0];
             $mdm_datetime = rhl7DateTime($a[4]);
             $mdm_docname = rhl7Text($a[12]);
+            // TXA-2 (Document Type) can specify the document category name.
+            // If it matches an existing category in OpenEMR, use it instead of
+            // the global gbl_mdm_category_name setting.
+            $txa2_doctype = isset($a[2]) ? trim($a[2]) : '';
+            if ($txa2_doctype !== '') {
+                $txa2_catrow = sqlQuery(
+                    "SELECT id FROM categories WHERE name = ?",
+                    array($txa2_doctype)
+                );
+                if (!empty($txa2_catrow['id'])) {
+                    $mdm_category_id = $txa2_catrow['id'];
+                }
+            }
         } elseif ($a[0] == 'NTE' && ($context == 'ORC' || $context == 'TXA')) {
             // Is this ever used?
         } elseif ('OBR' == $a[0] && 'ORU' == $msgtype) {
@@ -1429,6 +1476,19 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
                 }
 
                 $mdm_text .= rhl7Text($a[5]);
+            } elseif ($a[2] == 'ED') {
+                // Binary document (PDF, images, etc.) — Encapsulated Data
+                // OBX-5 format: subtype^type^encoding^data (e.g., report^Application^Base64^<base64data>)
+                $tmp = explode($d2, $a[5]);
+                $mdm_binary_ext = strtolower($tmp[2] ?? 'pdf');
+                $enctype = $tmp[3] ?? 'Base64';
+                $encoded_data = $tmp[4] ?? '';
+                $mdm_binary_data = rhl7DecodeData($enctype, $encoded_data);
+                if ($mdm_binary_data === false) {
+                    return rhl7LogMsg(xl('Invalid encapsulated data encoding type') . ': ' . $enctype);
+                }
+                $mdm_binary_mime = rhl7MimeType($mdm_binary_ext);
+                rhl7LogMsg(xl('MDM binary document received') . ': ' . $mdm_binary_ext . ' (' . strlen($mdm_binary_data) . ' bytes)', false);
             } else {
                 return rhl7LogMsg(xl('Unsupported MDM OBX result type') . ': ' . $a[2]);
             }
@@ -1510,7 +1570,10 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
             $mdm_datetime,
             $mdm_text,
             $mdm_category_id,
-            $oprow ? $oprow['username'] : 0
+            $oprow ? $oprow['username'] : 0,
+            $mdm_binary_data,
+            $mdm_binary_ext,
+            $mdm_binary_mime
         );
         if ($rc) {
             return rhl7LogMsg($rc);
