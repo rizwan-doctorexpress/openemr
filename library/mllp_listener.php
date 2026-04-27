@@ -103,6 +103,19 @@ EventAuditLogger::instance()->newEvent(
     "MLLP listener started on port $port"
 );
 
+// ── Error Handler (prevent infinite recursion from xlt/HelpfulDie) ─────────
+
+set_error_handler(function ($errno, $errstr, $errfile, $errline) {
+    throw new \ErrorException($errstr, 0, $errno, $errfile, $errline);
+}, E_ALL);
+
+register_shutdown_function(function () use ($server) {
+    $error = error_get_last();
+    if ($error && in_array($error['type'], [E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR])) {
+        mllp_log("FATAL ERROR: {$error['message']} in {$error['file']}:{$error['line']}");
+    }
+});
+
 // ── Main Accept Loop ───────────────────────────────────────────────────────
 
 while ($running) {
@@ -142,8 +155,20 @@ while ($running) {
     $msg_type = mllp_get_message_type($hl7);
     mllp_log("  Message type: $msg_type");
 
-    // Dispatch to handler
-    $result = mllp_dispatch($hl7, $msg_type);
+    // Reconnect DB before each message (long-running process, connections go stale)
+    mllp_ensure_db();
+
+    // Dispatch to handler (wrapped in try-catch so one bad message can't kill the listener)
+    try {
+        $result = mllp_dispatch($hl7, $msg_type);
+    } catch (\Throwable $e) {
+        mllp_log("  CAUGHT EXCEPTION: " . $e->getMessage());
+        mllp_log("  File: " . $e->getFile() . ":" . $e->getLine());
+        $result = [
+            'error' => "Exception: " . $e->getMessage(),
+            'detail' => "$msg_type processing threw an exception"
+        ];
+    }
 
     // Build and send ACK
     if (empty($result['error'])) {
@@ -369,6 +394,38 @@ function build_hl7_ack($hl7, $ack_code = 'AA', $error_msg = '')
     }
 
     return $ack_msh . "\r" . $ack_msa;
+}
+
+/**
+ * Ensure DB connection is alive before processing a message.
+ * Long-running daemons lose their MySQL connection after wait_timeout (default 8h).
+ * This pings the connection and reconnects if stale.
+ */
+function mllp_ensure_db()
+{
+    try {
+        $db = $GLOBALS['adodb']['db'] ?? null;
+        if ($db && method_exists($db, 'Execute')) {
+            $result = @$db->Execute("SELECT 1");
+            if ($result !== false) {
+                return; // connection is alive
+            }
+        }
+    } catch (\Throwable $e) {
+        // connection is dead, fall through to reconnect
+    }
+
+    // Force reconnect by re-including the DB setup
+    mllp_log("  DB connection stale, reconnecting...");
+    try {
+        if (isset($GLOBALS['adodb']['db'])) {
+            @$GLOBALS['adodb']['db']->Close();
+        }
+        require($GLOBALS['srcdir'] . '/sql_connect.php');
+        mllp_log("  DB reconnected successfully");
+    } catch (\Throwable $e) {
+        mllp_log("  DB reconnect FAILED: " . $e->getMessage());
+    }
 }
 
 /**
