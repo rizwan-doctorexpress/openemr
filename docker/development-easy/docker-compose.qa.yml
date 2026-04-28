@@ -16,6 +16,12 @@ services:
   openemr-qa:
     restart: always
     image: openemr/openemr:flex
+    command: >
+      sh -c '(sleep 30;
+      while true; do
+      timeout 4h php /var/www/localhost/htdocs/openemr/library/mllp_listener.php >> /var/log/mllp_listener.log 2>&1;
+      sleep 5;
+      done) & exec ./openemr.sh'
     ports:
     - 8302:80
     - 9302:443
