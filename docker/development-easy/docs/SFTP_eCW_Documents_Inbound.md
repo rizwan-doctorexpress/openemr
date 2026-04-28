@@ -1143,3 +1143,272 @@ docker restart oie
 | **Resume mechanism** | Redeploy channel | Single HTTP call — no redeploy needed |
 | **Production-safe?** | No (requires Docker access) | Yes (HTTP call from anywhere) |
 | **Channels required** | 1 | 2 (SFTP poller + control channel) |
+
+---
+
+## DEV/QA Deployment — Findings, Issues & Resolutions (2026-04-27)
+
+This section documents all issues encountered during the first deployment to DEV and QA OIE servers, and the fixes applied. This is critical context for future work.
+
+### Infrastructure Overview
+
+| Server | IP | Role |
+|--------|------|------|
+| DEV OIE | `195.26.240.104` | Mirth Connect — runs SFTP poller + control channels |
+| UAT OIE | `207.244.237.174` | Mirth Connect — runs SFTP poller + control channels |
+| OpenEMR VM | `144.126.157.233` | Hosts BOTH dev + QA OpenEMR containers |
+| SFTP Server | `195.26.254.231` | eCW document drop (`/documents` directory) |
+
+### Environment-Specific Channel Files
+
+Located in: `/Users/apple/Desktop/Archive 4/healthcare_setup/oie/channels/`
+
+| File | MLLP Target | OIE Server |
+|------|-------------|------------|
+| `DEV_SFTP_eCW_Documents_to_OpenEMR.xml` | `dev-openemr.doctorsexpress.ky:6661` | 195.26.240.104 |
+| `DEV_ECW_SFTP_Control.xml` | Port 1234 on OIE | 195.26.240.104 |
+| `UAT_SFTP_eCW_Documents_to_OpenEMR.xml` | `uat-openemr.doctorsexpress.ky:6662` | 207.244.237.174 |
+| `UAT_ECW_SFTP_Control.xml` | Port 1234 on OIE | 207.244.237.174 |
+
+**Why different MLLP ports:** Both DEV and QA OpenEMR containers run on the same VM (144.126.157.233). Internal container port is always 6661, but host ports must differ: DEV=6661, QA=6662.
+
+### Docker Compose Port Mappings (Committed to Git)
+
+```yaml
+# docker-compose.dev.yml (openemr-dev service)
+ports:
+  - 8301:80
+  - 9301:443
+  - 6661:6661    # MLLP listener
+
+# docker-compose.qa.yml (openemr-qa service)
+ports:
+  - 8302:80
+  - 9302:443
+  - 6662:6661    # MLLP listener (different host port, same container port)
+```
+
+**CRITICAL:** These MUST be in git. GitHub Actions auto-deploy recreates containers from docker-compose — any manual port mapping added via `docker compose` is wiped on every push.
+
+### Issue 1: OIE Channel Import Returns True But Channel Doesn't Persist
+
+**Symptom:** `PUT /api/channels/{id}` returns `{"boolean":true}` (HTTP 200), but `GET /api/channels/{id}` returns 204 (not found).
+
+**Cause:** Stale OIE DB cache. The Mirth database doesn't reflect the import until the DB container is restarted.
+
+**Fix:** Follow the deployment flow:
+1. Login to OIE admin API
+2. Delete channel (if exists)
+3. **Restart `oie_db` container** (clears DB cache)
+4. Import channel via PUT
+5. Deploy channel
+6. Restart `oie` container
+
+**Note on live servers:** We don't have Docker access to live OIE servers from local. Ask DevOps to restart `oie_db` if imports don't stick. On live servers, the import sometimes works without the restart — retry if needed.
+
+### Issue 2: MLLP Connection Refused — Firewall
+
+**Symptom:** OIE channel log shows:
+```
+MLLP result=DOWN — java.net.ConnectException: Connection refused
+```
+
+**Investigation:**
+- `nc -zv 144.126.157.233 8301` → succeeded (Docker port, Apache always running)
+- `nc -zv 144.126.157.233 6661` → connection refused
+- `nc -zv localhost 6661` from the VM itself → succeeded
+- `sudo ufw status` → inactive (no OS firewall)
+
+**Root cause:** Cloud provider's firewall (Vultr security group) was blocking port 6661. The VM had no OS-level firewall (`ufw inactive`), Docker was binding on `0.0.0.0`, but the cloud-level firewall only allowed ports 80 and 443.
+
+**Fix:** DevOps opened port 6661 and 6662 in the cloud provider's firewall/security group.
+
+**Lesson:** When `nc -zv localhost PORT` works but `nc -zv PUBLIC_IP PORT` fails, and there's no OS firewall, check the **cloud provider's firewall** (separate from ufw/iptables).
+
+### Issue 3: MLLP Listener Crash — Stale DB Connection + Infinite Recursion
+
+**Symptom:** Port 6661 reachable from outside but connection refused. Docker port proxy was bound but the PHP listener process inside the container was dead.
+
+**Root cause (found by DevOps):**
+1. MLLP listener started, sat idle for 2 days
+2. MySQL silently closed the connection after `wait_timeout` (default 8h)
+3. First MDM message arrived → `sqlQuery()` at `receive_hl7_results.inc.php:836` failed
+4. Error handler called `xlt()` (translation lookup) → `xlt()` also queries DB → also failed
+5. `HelpfulDie()` called → tries `xlt()` again → **infinite recursion**
+6. PHP hit 8MB stack limit → Fatal error → listener process died
+7. Docker proxy stayed bound on host port, but upstream PHP was dead → "connection refused" from outside
+
+**Stack trace:**
+```
+mllp_listener.php:283 → receive_hl7_results.inc.php:836 → sqlQuery() failed
+→ xlt() (translation lookup) → xlt() also hit SQL failure → HelpfulDie()
+→ which called xlt() again → infinite recursion
+→ PHP hit 8MB stack limit → Fatal error → listener process died
+```
+
+**Fix (PR #28):** Three changes to `library/mllp_listener.php`:
+
+1. **`mllp_ensure_db()`** — pings DB with `SELECT 1` before each message; if stale, closes and reconnects:
+```php
+function mllp_ensure_db()
+{
+    try {
+        $db = $GLOBALS['adodb']['db'] ?? null;
+        if ($db && method_exists($db, 'Execute')) {
+            $result = @$db->Execute("SELECT 1");
+            if ($result !== false) return;
+        }
+    } catch (\Throwable $e) {}
+
+    mllp_log("  DB connection stale, reconnecting...");
+    if (isset($GLOBALS['adodb']['db'])) @$GLOBALS['adodb']['db']->Close();
+    require($GLOBALS['srcdir'] . '/sql_connect.php');
+}
+```
+
+2. **Try-catch around dispatch** — one bad message returns ACK AE instead of killing the listener:
+```php
+try {
+    $result = mllp_dispatch($hl7, $msg_type);
+} catch (\Throwable $e) {
+    mllp_log("  CAUGHT EXCEPTION: " . $e->getMessage());
+    $result = ['error' => "Exception: " . $e->getMessage(), ...];
+}
+```
+
+3. **`set_error_handler()`** — converts PHP errors to exceptions, breaking the `xlt()` → `HelpfulDie()` → `xlt()` infinite recursion:
+```php
+set_error_handler(function ($errno, $errstr, $errfile, $errline) {
+    throw new \ErrorException($errstr, 0, $errno, $errfile, $errline);
+}, E_ALL);
+```
+
+**Why it didn't happen locally:** Locally, testing was always quick — start listener, send message within seconds. The DB connection was fresh. On DEV, the listener sat idle for 2 days before the first message arrived.
+
+### Issue 4: GitHub Actions Wipes Manual Docker Config
+
+**Symptom:** DevOps manually added `6661:6661` port mapping via docker-compose, but every GitHub Actions deploy recreated the container without it.
+
+**Fix (PR #29):** Committed the port mappings directly to `docker-compose.dev.yml` and `docker-compose.qa.yml` in git so deploys preserve them.
+
+### Issue 5: MLLP Listener Dies on Container Restart
+
+**Symptom:** The MLLP listener is a PHP CLI daemon started manually with `docker exec -d`. When the container is recreated (by GitHub Actions deploy or manual restart), the listener process is lost.
+
+**Solution:** Systemd service on the host VM (recommended by DevOps):
+```ini
+# /etc/systemd/system/mllp-listener-dev.service
+[Unit]
+Description=OpenEMR MLLP Listener (dev)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStartPre=/bin/bash -c 'until docker inspect -f "{{.State.Running}}" openemr-dev-openemr-dev-1 2>/dev/null | grep -q true; do sleep 2; done'
+ExecStart=/usr/bin/docker exec openemr-dev-openemr-dev-1 php /var/www/localhost/htdocs/openemr/library/mllp_listener.php
+Restart=always
+RestartSec=10
+StandardOutput=append:/var/log/mllp-listener-dev.log
+StandardError=append:/var/log/mllp-listener-dev.log
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now mllp-listener-dev.service
+sudo systemctl enable --now mllp-listener-qa.service
+```
+
+**Why systemd over cron:** Systemd restarts in 10 seconds vs cron's 60-second check interval. Systemd also provides proper logging via `journalctl` and handles container startup ordering via `After=docker.service`.
+
+### OIE Channel Deployment Commands (Live Servers)
+
+```bash
+# Login (use for both DEV and UAT OIE)
+curl -sk -X POST "https://<OIE_HOST>:8443/api/users/_login" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -H "X-Requested-With: XMLHttpRequest" \
+  -c /tmp/oie_cookies.txt \
+  -d "username=admin&password=admin"
+
+# Import channel (PUT for live servers, not POST)
+curl -sk -X PUT "https://<OIE_HOST>:8443/api/channels/<CHANNEL_ID>" \
+  -H "Content-Type: application/xml" \
+  -H "X-Requested-With: XMLHttpRequest" \
+  -b /tmp/oie_cookies.txt \
+  --data-binary @<CHANNEL_FILE>.xml
+
+# Deploy channel
+curl -sk -X POST "https://<OIE_HOST>:8443/api/channels/<CHANNEL_ID>/_deploy" \
+  -H "X-Requested-With: XMLHttpRequest" \
+  -b /tmp/oie_cookies.txt
+```
+
+**Channel IDs:**
+- SFTP poller: `sftp-ecw-docs-inbound-v4`
+- Control channel: `ecw-sftp-control-v1`
+
+**OIE hosts:**
+- DEV: `195.26.240.104:8443`
+- UAT: `207.244.237.174:8443`
+
+### Kill Switch Commands (All Environments)
+
+| Action | DEV OIE | UAT OIE |
+|--------|---------|---------|
+| **Status** | `curl -sL 'http://195.26.240.104:1234/ecw-sftp-control?action=status'` | `curl -sL 'http://207.244.237.174:1234/ecw-sftp-control?action=status'` |
+| **Stop** | `curl -sL 'http://195.26.240.104:1234/ecw-sftp-control?action=stop'` | `curl -sL 'http://207.244.237.174:1234/ecw-sftp-control?action=stop'` |
+| **Start** | `curl -sL 'http://195.26.240.104:1234/ecw-sftp-control?action=start'` | `curl -sL 'http://207.244.237.174:1234/ecw-sftp-control?action=start'` |
+
+### Connectivity Verification Commands
+
+```bash
+# Test MLLP ports from any machine
+nc -zv dev-openemr.doctorsexpress.ky 6661 -w 5   # DEV MLLP
+nc -zv uat-openemr.doctorsexpress.ky 6662 -w 5   # QA MLLP
+
+# Test OIE control channel ports
+nc -zv 195.26.240.104 1234 -w 5   # DEV OIE control
+nc -zv 207.244.237.174 1234 -w 5   # UAT OIE control
+
+# Test OIE admin API
+nc -zv 195.26.240.104 8443 -w 5   # DEV OIE admin
+nc -zv 207.244.237.174 8443 -w 5   # UAT OIE admin
+```
+
+### SFTP Test File Upload
+
+```bash
+# Create test PDF
+echo "%PDF-1.4 Test document" > /tmp/test_ecw.pdf
+
+# Upload with correct naming convention
+sshpass -p '23Y32!!24@#11' sftp -o StrictHostKeyChecking=no nexgen_sftp@195.26.254.231 <<'EOF'
+cd documents
+put /tmp/test_ecw.pdf "Lab Report_2026-04-27_56112.pdf~56112-20260427180000.pdf"
+EOF
+
+# After ~60 seconds, check if processed
+sshpass -p '23Y32!!24@#11' sftp -o StrictHostKeyChecking=no nexgen_sftp@195.26.254.231 <<'EOF'
+cd documents
+ls
+cd processed
+ls
+EOF
+```
+
+### Remaining Setup Tasks
+
+| Task | Who | Status |
+|------|-----|--------|
+| Systemd services for MLLP listener (DEV + QA) | DevOps (Umer) | Pending |
+| Enable `mllp_listener_enabled` global on QA | DevOps / Admin | Pending (needs QA branch merge first) |
+| Merge dev into QA branch (PR #27) | Dev | Pending |
+| Deploy OIE channels to UAT (207.244.237.174) | Dev | Pending (after QA OpenEMR is ready) |
+| Set patient `pubpid` values to eCW account numbers | Admin | Pending (both DEV and QA) |
+| Create document categories matching eCW types | Admin | Pending (both DEV and QA) |
+| Open port 1234 on UAT OIE (207.244.237.174) | DevOps | Pending |
+| Confirm eCW filename format with Sophia | Dev | Pending |
