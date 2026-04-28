@@ -104,9 +104,18 @@ EventAuditLogger::instance()->newEvent(
 );
 
 // ── Error Handler (prevent infinite recursion from xlt/HelpfulDie) ─────────
+// Only active during message dispatch — not during the accept loop.
+// The accept loop uses @stream_socket_accept which triggers harmless timeouts.
 
-set_error_handler(function ($errno, $errstr, $errfile, $errline) {
-    throw new \ErrorException($errstr, 0, $errno, $errfile, $errline);
+$mllp_processing_message = false;
+
+set_error_handler(function ($errno, $errstr, $errfile, $errline) use (&$mllp_processing_message) {
+    // Only convert errors to exceptions during message processing
+    if ($mllp_processing_message) {
+        throw new \ErrorException($errstr, 0, $errno, $errfile, $errline);
+    }
+    // Outside message processing, use default PHP error handling
+    return false;
 }, E_ALL);
 
 register_shutdown_function(function () use ($server) {
@@ -158,6 +167,9 @@ while ($running) {
     // Reconnect DB before each message (long-running process, connections go stale)
     mllp_ensure_db();
 
+    // Enable error-to-exception conversion during message processing
+    $mllp_processing_message = true;
+
     // Dispatch to handler (wrapped in try-catch so one bad message can't kill the listener)
     try {
         $result = mllp_dispatch($hl7, $msg_type);
@@ -169,6 +181,9 @@ while ($running) {
             'detail' => "$msg_type processing threw an exception"
         ];
     }
+
+    // Disable error-to-exception conversion outside message processing
+    $mllp_processing_message = false;
 
     // Build and send ACK
     if (empty($result['error'])) {
