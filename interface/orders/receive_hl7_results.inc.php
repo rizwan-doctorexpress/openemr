@@ -956,9 +956,9 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
                 default:
                     $in_sex = 'Unassigned';
             }
-            $tmp = explode($d2, $a[5]);
-            $in_lname = rhl7Text($tmp[0]);
-            $in_fname = rhl7Text($tmp[1]);
+            $tmp = explode($d2, $a[5] ?? '');
+            $in_lname = rhl7Text($tmp[0] ?? '');
+            $in_fname = rhl7Text($tmp[1] ?? '');
             $in_mname = rhl7Text($tmp[2] ?? '');
 
             $patient_id = 0;
