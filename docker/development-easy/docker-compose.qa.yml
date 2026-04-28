@@ -19,7 +19,7 @@ services:
     command: >
       sh -c '(sleep 30;
       while true; do
-      timeout 4h php /var/www/localhost/htdocs/openemr/library/mllp_listener.php >> /var/log/mllp_listener.log 2>&1;
+      su apache -s /bin/sh -c "timeout 4h php /var/www/localhost/htdocs/openemr/library/mllp_listener.php" >> /var/log/mllp_listener.log 2>&1;
       sleep 5;
       done) & exec ./openemr.sh'
     ports:
