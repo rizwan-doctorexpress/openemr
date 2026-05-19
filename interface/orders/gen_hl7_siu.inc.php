@@ -39,7 +39,7 @@ function gen_hl7_siu($eid, $ppid, $event_type, &$out)
         "SELECT e.pc_eid, e.pc_pid, e.pc_aid, e.pc_catid, e.pc_eventDate, " .
         "e.pc_startTime, e.pc_endTime, e.pc_duration, e.pc_apptstatus, " .
         "e.pc_title, e.pc_hometext, e.pc_facility, " .
-        "pd.pid, pd.fname, pd.lname, pd.mname, pd.DOB, pd.ss, " .
+        "pd.pid, pd.pubpid, pd.fname, pd.lname, pd.mname, pd.DOB, pd.ss, " .
         "pd.phone_home, pd.phone_biz, pd.sex, pd.street, pd.city, pd.state, pd.postal_code, " .
         "u.npi AS provider_npi, u.lname AS provider_lname, u.fname AS provider_fname, " .
         "f.name AS facility_name, " .
@@ -162,9 +162,10 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
 
     // ---- PID - Patient Identification ----
     $pid = $row['pid'] ?? $row['pc_pid'] ?? '';
+    $pubpid = $row['pubpid'] ?? $pid;
     $out .= "PID" .
         $d1 . "1" .                                // PID-1: Set ID
-        $d1 . $pid .                               // PID-2: Patient ID (External)
+        $d1 . $pubpid .                            // PID-2: Patient ID (External)
         $d1 . $pid .                               // PID-3: Patient ID (Internal)
         $d1 .                                      // PID-4: Alternate Patient ID
         $d1 . hl7Text($row['lname'] ?? '') .

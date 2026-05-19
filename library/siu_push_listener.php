@@ -242,6 +242,21 @@ function siu_push_on_appointment_deleted(AppointmentDeletedEvent $event): void
 
         $hl7_out = '';
         $appointmentData = $event->getAppointmentData();
+
+        // Map getAppointment() field aliases to names expected by gen_hl7_siu_from_data()
+        $fieldMap = [
+            'patient_street'      => 'street',
+            'patient_city'        => 'city',
+            'patient_state'       => 'state',
+            'patient_postal_code' => 'postal_code',
+            'pce_aid_npi'         => 'provider_npi',
+        ];
+        foreach ($fieldMap as $src => $dest) {
+            if (isset($appointmentData[$src]) && !isset($appointmentData[$dest])) {
+                $appointmentData[$dest] = $appointmentData[$src];
+            }
+        }
+
         $err = gen_hl7_siu_from_data($appointmentData, $ppid, 'S15', $hl7_out);
         if (!empty($err)) {
             $logger->errorLogCaller(

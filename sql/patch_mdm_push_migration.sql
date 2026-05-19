@@ -42,7 +42,7 @@ INSERT INTO `hl7_message_templates`
 SELECT
   'Default MDM^T02 (eCW-compatible)',
   'MDM^T02',
-  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}|{pp.api_key_value}|MDM^T02|{sys.msgid}|{pp.DorP}|2.3\rEVN|T02|{sys.timestamp}\rPID|1|{patient.pid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}\rPV1|1|O|||||{provider.npi}^{provider.lname}^{provider.fname}\rTXA|1|{doc.category_code}^{doc.category_name}|AP|{doc.date}|{provider.npi}^{provider.lname}^{provider.fname}|{doc.date}||||||{doc.unique_id}||||{doc.filename}|AU\r{doc.obx_segment}',
+  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}|{pp.api_key_value}|MDM^T02|{sys.msgid}|{pp.DorP}|2.3\rEVN|T02|{sys.timestamp}\rPID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}\rPV1|1|O|||||{provider.npi}^{provider.lname}^{provider.fname}\rTXA|1|{doc.category_code}^{doc.category_name}|AP|{doc.date}|{provider.npi}^{provider.lname}^{provider.fname}|{doc.date}||||||{doc.unique_id}||||{doc.filename}|AU\r{doc.obx_segment}',
   'Default template matching eCW-compatible MDM^T02 output with API key in MSH-8 and Report Code/Name in TXA-2',
   1,
   1
@@ -60,7 +60,7 @@ INSERT INTO `hl7_message_templates`
 SELECT
   'Default MDM^T10 (eCW-compatible)',
   'MDM^T10',
-  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}|{pp.api_key_value}|MDM^T10|{sys.msgid}|{pp.DorP}|2.3\rEVN|T10|{sys.timestamp}\rPID|1|{patient.pid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}\rPV1|1|O|||||{provider.npi}^{provider.lname}^{provider.fname}\rTXA|1|{doc.category_code}^{doc.category_name}|AP|{doc.date}|{provider.npi}^{provider.lname}^{provider.fname}|{doc.date}||||||{doc.unique_id}||||{doc.filename}|AU\r{doc.obx_segment}',
+  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}|{pp.api_key_value}|MDM^T10|{sys.msgid}|{pp.DorP}|2.3\rEVN|T10|{sys.timestamp}\rPID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}\rPV1|1|O|||||{provider.npi}^{provider.lname}^{provider.fname}\rTXA|1|{doc.category_code}^{doc.category_name}|AP|{doc.date}|{provider.npi}^{provider.lname}^{provider.fname}|{doc.date}||||||{doc.unique_id}||||{doc.filename}|AU\r{doc.obx_segment}',
   'Default template for MDM^T10 document replacement. Same UUID in TXA-12 replaces original document in eCW.',
   1,
   1
@@ -69,6 +69,16 @@ WHERE NOT EXISTS (
   SELECT 1 FROM `hl7_message_templates`
   WHERE `message_type` = 'MDM^T10' AND `is_default` = 1
 );
+
+-- =============================================
+-- 5. Fix PID-2 in existing templates (pubpid instead of pid)
+--    For databases where the old templates were already inserted.
+-- =============================================
+UPDATE `hl7_message_templates`
+SET `template_body` = REPLACE(`template_body`, 'PID|1|{patient.pid}|{patient.pid}|', 'PID|1|{patient.pubpid}|{patient.pid}|')
+WHERE `message_type` IN ('MDM^T02', 'MDM^T10')
+  AND `is_default` = 1
+  AND `template_body` LIKE '%PID|1|{patient.pid}|{patient.pid}|%';
 
 -- =============================================
 -- DONE. After running this script:

@@ -457,7 +457,7 @@ function build_siu_placeholders($row, $pprow, $event_type, $today)
     return array(
         // Patient
         '{patient.pid}'        => $pid,
-        '{patient.pubpid}'     => $pid,
+        '{patient.pubpid}'     => $row['pubpid'] ?? $pid,
         '{patient.fname}'      => hl7Text($row['fname'] ?? ''),
         '{patient.lname}'      => hl7Text($row['lname'] ?? ''),
         '{patient.mname}'      => hl7Text($row['mname'] ?? ''),

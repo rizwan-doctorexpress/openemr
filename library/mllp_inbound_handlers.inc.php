@@ -125,7 +125,7 @@ function receive_hl7_adt($hl7)
             // Patient found — update demographics
             $update_fields = [];
             $update_binds = [];
-            foreach (['fname', 'lname', 'mname', 'DOB', 'sex', 'street', 'city', 'state', 'postal_code', 'phone_home', 'phone_biz', 'ss'] as $field) {
+            foreach (['fname', 'lname', 'mname', 'DOB', 'sex', 'street', 'city', 'state', 'postal_code', 'phone_home', 'phone_biz', 'ss', 'pubpid'] as $field) {
                 if (!empty($patient[$field])) {
                     $update_fields[] = "$field = ?";
                     $update_binds[] = $patient[$field];
@@ -187,7 +187,10 @@ function receive_hl7_adt($hl7)
  */
 function extract_pid_demographics($pid, $d2)
 {
-    // PID-3: Patient ID
+    // PID-2: External Patient ID (pubpid)
+    $pubpid = $pid[2] ?? '';
+
+    // PID-3: Patient ID (internal)
     $ext_pid = $pid[3] ?? '';
 
     // PID-5: Patient Name (lname^fname^mname)
@@ -230,6 +233,7 @@ function extract_pid_demographics($pid, $d2)
 
     return [
         'ext_pid'     => $ext_pid,
+        'pubpid'      => $pubpid,
         'fname'       => $fname,
         'lname'       => $lname,
         'mname'       => $mname,
@@ -270,7 +274,7 @@ function create_patient_from_hl7($patient)
     sqlInsert($sql, [
         $new_pid,
         $uuid,
-        $new_pid,
+        !empty($patient['pubpid']) ? $patient['pubpid'] : $new_pid,
         $patient['fname'],
         $patient['lname'],
         $patient['mname'],
@@ -341,7 +345,18 @@ function receive_hl7_siu($hl7)
         $patient_id = match_patient($ptarr);
 
         if ($patient_id <= 0) {
-            // Try to match by external PID from PID-3
+            // Try to match by external PID from PID-2 (pubpid)
+            $ext_pubpid = $pid_seg[2] ?? '';
+            if (!empty($ext_pubpid)) {
+                $pidrow = sqlQuery("SELECT pid FROM patient_data WHERE pubpid = ?", [$ext_pubpid]);
+                if (!empty($pidrow['pid'])) {
+                    $patient_id = (int)$pidrow['pid'];
+                }
+            }
+        }
+
+        if ($patient_id <= 0) {
+            // Fallback: try PID-3 as internal pid
             $ext_pid = $pid_seg[3] ?? '';
             if (!empty($ext_pid)) {
                 $pidrow = sqlQuery("SELECT pid FROM patient_data WHERE pid = ?", [$ext_pid]);
@@ -599,7 +614,18 @@ function receive_hl7_dft($hl7)
         $patient_id = match_patient($ptarr);
 
         if ($patient_id <= 0) {
-            // Try matching by external PID
+            // Try to match by external PID from PID-2 (pubpid)
+            $ext_pubpid = $pid_seg[2] ?? '';
+            if (!empty($ext_pubpid)) {
+                $pidrow = sqlQuery("SELECT pid FROM patient_data WHERE pubpid = ?", [$ext_pubpid]);
+                if (!empty($pidrow['pid'])) {
+                    $patient_id = (int)$pidrow['pid'];
+                }
+            }
+        }
+
+        if ($patient_id <= 0) {
+            // Fallback: try PID-3 as internal pid
             $ext_pid = $pid_seg[3] ?? '';
             if (!empty($ext_pid)) {
                 $pidrow = sqlQuery("SELECT pid FROM patient_data WHERE pid = ?", [$ext_pid]);
