@@ -143,7 +143,7 @@ function gen_hl7_dft($pid, $encounter_id, $ppid, &$out)
     // ---- PID - Patient Identification ----
     $out .= "PID" .
         $d1 . "1" .                                // PID-1: Set ID
-        $d1 . $pdrow['pid'] .                      // PID-2: Patient ID (External)
+        $d1 . ($pdrow['pubpid'] ?: $pdrow['pid']) .   // PID-2: Patient ID (External)
         $d1 . $pdrow['pid'] .                      // PID-3: Patient ID (Internal)
         $d1 .                                      // PID-4: Alternate Patient ID
         $d1 . hl7Text($pdrow['lname']) .
