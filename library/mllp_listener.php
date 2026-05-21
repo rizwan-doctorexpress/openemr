@@ -317,6 +317,17 @@ function mllp_dispatch($hl7, $msg_type)
 {
     $detail = '';
 
+    // ORU^R01 with embedded PDF → auto-transform to MDM^T02 for document storage.
+    // eCW sends locked Progress Notes as ORU^R01 with Base64 PDF in OBX.5 (ED type).
+    // OpenEMR's receive_hl7_results() only stores documents via the MDM path,
+    // so we transform ORU→MDM inline before processing.
+    if (stripos($msg_type, 'ORU') !== false && mllp_oru_has_embedded_document($hl7)) {
+        mllp_log("  ORU with embedded document detected — transforming to MDM^T02");
+        $hl7 = mllp_transform_oru_to_mdm($hl7);
+        $msg_type = 'MDM^T02';
+        mllp_log("  Transformed message type: $msg_type");
+    }
+
     // ORU (Lab Results / Progress Notes) or MDM (Medical Documents)
     if (stripos($msg_type, 'ORU') !== false || stripos($msg_type, 'MDM') !== false) {
         $matchreq = '';
@@ -450,4 +461,96 @@ function mllp_log($message)
 {
     $ts = date('Y-m-d H:i:s');
     echo "[$ts] $message\n";
+}
+
+/**
+ * Check if an ORU^R01 message contains an embedded document (ED-type OBX).
+ *
+ * eCW sends Progress Notes as ORU^R01 with the PDF Base64-encoded in OBX.5
+ * using the ED (Encapsulated Data) value type. This detects that pattern
+ * so we can auto-transform to MDM^T02 for document storage.
+ *
+ * @param  string $hl7  Raw HL7 message
+ * @return bool
+ */
+function mllp_oru_has_embedded_document($hl7)
+{
+    $segs = explode("\r", $hl7);
+    $d1 = substr($hl7, 3, 1); // field delimiter (|)
+
+    foreach ($segs as $seg) {
+        $fields = explode($d1, $seg);
+        // OBX segment with value type ED (Encapsulated Data)
+        if (($fields[0] ?? '') === 'OBX' && strtoupper($fields[2] ?? '') === 'ED') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Transform an ORU^R01 with embedded document into MDM^T02.
+ *
+ * Performs the same transformation as the OIE CH-N channel:
+ *   - MSH-9: ORU^R01 → MDM^T02
+ *   - PID.3: set from PID.2 (eCW account number = pubpid)
+ *   - ORC: removed
+ *   - OBR: replaced with TXA segment (Progress Notes category)
+ *   - OBX: passed through (Base64 PDF)
+ *   - PV1: passed through
+ *
+ * @param  string $hl7  Raw ORU^R01 HL7 message
+ * @return string       Transformed MDM^T02 HL7 message
+ */
+function mllp_transform_oru_to_mdm($hl7)
+{
+    $d1 = substr($hl7, 3, 1); // field delimiter (|)
+    $segs = explode("\r", $hl7);
+    $out = [];
+    $obs_datetime = '';
+    $filler_order = '';
+
+    foreach ($segs as $seg) {
+        if (empty(trim($seg))) {
+            continue;
+        }
+        $fields = explode($d1, $seg);
+        $seg_type = $fields[0] ?? '';
+
+        if ($seg_type === 'MSH') {
+            // Rewrite MSH-9 from ORU^R01 to MDM^T02
+            $fields[8] = 'MDM^T02';
+            $out[] = implode($d1, $fields);
+        } elseif ($seg_type === 'PID') {
+            // Map PID.2 (eCW account number) → PID.3 (pubpid for patient matching)
+            $pid2 = explode('^', $fields[2] ?? '')[0];
+            $pid4 = explode('^', $fields[4] ?? '')[0];
+            $pubpid = $pid2 ?: $pid4;
+            if (!empty($pubpid)) {
+                $fields[3] = $pubpid;
+            }
+            $out[] = implode($d1, $fields);
+        } elseif ($seg_type === 'PV1') {
+            $out[] = $seg;
+        } elseif ($seg_type === 'ORC') {
+            // Skip ORC — not used in MDM
+        } elseif ($seg_type === 'OBR') {
+            // Extract fields for TXA, then replace OBR with TXA
+            $filler_order = $fields[3] ?? '';
+            $obs_datetime = $fields[7] ?? date('YmdHis');
+            $unique_id = $filler_order ?: ('PN-' . time());
+            // TXA: 1=SetID, 2=DocType, 3=empty, 4=ActivityDateTime, ..., 13=UniqueDocID, ..., 17=CompletionStatus
+            $txa = "TXA{$d1}1{$d1}Progress Notes{$d1}{$d1}{$obs_datetime}"
+                 . str_repeat($d1, 8)
+                 . "{$d1}{$unique_id}"
+                 . str_repeat($d1, 3)
+                 . "{$d1}AU";
+            $out[] = $txa;
+        } elseif ($seg_type === 'OBX') {
+            $out[] = $seg;
+        }
+        // Other segments are skipped
+    }
+
+    return implode("\r", $out) . "\r";
 }
