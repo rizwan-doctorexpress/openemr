@@ -1024,8 +1024,8 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
                 // For documents we want the ordering provider.
                 // Try Referring Provider first.
                 $oprow = match_provider(explode($d2, $a[8]));
-                // If no match, try Other Provider.
-                if (empty($oprow)) {
+                // If no match, try Other Provider (PV1-52) if present.
+                if (empty($oprow) && isset($a[52])) {
                     $oprow = match_provider(explode($d2, $a[52]));
                 }
             }

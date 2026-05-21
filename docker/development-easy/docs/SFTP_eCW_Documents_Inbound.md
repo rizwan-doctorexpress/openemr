@@ -1404,7 +1404,6 @@ EOF
 
 | Task | Who | Status |
 |------|-----|--------|
-| Systemd services for MLLP listener (DEV + QA) | DevOps (Umer) | Pending |
 | Enable `mllp_listener_enabled` global on QA | DevOps / Admin | Pending (needs QA branch merge first) |
 | Merge dev into QA branch (PR #27) | Dev | Pending |
 | Deploy OIE channels to UAT (207.244.237.174) | Dev | Pending (after QA OpenEMR is ready) |
@@ -1412,3 +1411,283 @@ EOF
 | Create document categories matching eCW types | Admin | Pending (both DEV and QA) |
 | Open port 1234 on UAT OIE (207.244.237.174) | DevOps | Pending |
 | Confirm eCW filename format with Sophia | Dev | Pending |
+
+---
+
+## DEV Deployment — Continued Testing & Bug Fixes (2026-04-28)
+
+This section documents the second round of testing on DEV after PRs #28-#30 were merged, and the additional bugs discovered and fixed.
+
+### Issue 6: Error Handler Crash Loop (`set_error_handler` + `stream_socket_accept`)
+
+**Symptom:** MLLP listener starts, then immediately crashes in a loop every ~5 seconds. Log shows:
+
+```
+[2026-04-28 14:06:27] === OpenEMR MLLP Listener Started ===
+[2026-04-28 14:06:27] Listening on port 6661
+PHP Fatal error: Uncaught ErrorException: stream_socket_accept(): Accept failed: Operation timed out
+  in /var/www/localhost/htdocs/openemr/library/mllp_listener.php:126
+```
+
+The listener restarts (via the `while true` loop in docker-compose), starts again, crashes 1 second later on the first `stream_socket_accept()` timeout, repeats forever.
+
+**Root cause:** PR #28 added `set_error_handler()` that converts ALL PHP errors to exceptions:
+
+```php
+set_error_handler(function ($errno, $errstr, $errfile, $errline) {
+    throw new \ErrorException($errstr, 0, $errno, $errfile, $errline);
+}, E_ALL);
+```
+
+`stream_socket_accept($server, 1)` generates a PHP warning every 1 second when no client connects (normal behavior — it's a 1-second timeout). The error handler converted this harmless warning into a fatal exception, crashing the listener.
+
+**Fix (PR #31 — merged):** Scope the error handler to only be active during message processing using a flag:
+
+```php
+$mllp_processing_message = false;
+
+set_error_handler(function ($errno, $errstr, $errfile, $errline) use (&$mllp_processing_message) {
+    if ($mllp_processing_message) {
+        throw new \ErrorException($errstr, 0, $errno, $errfile, $errline);
+    }
+    return false;  // Use default PHP error handling outside message processing
+}, E_ALL);
+```
+
+In the main loop:
+```php
+$mllp_processing_message = true;   // Before mllp_dispatch()
+try {
+    $result = mllp_dispatch($hl7, $msg_type);
+} catch (\Throwable $e) {
+    // ...
+}
+$mllp_processing_message = false;  // After try-catch
+```
+
+**Why it didn't happen locally:** Locally we were using the pre-PR#28 code without the `set_error_handler`. The `stream_socket_accept()` timeout was a silent warning (suppressed by `@` operator). PR #28's error handler changed the behavior.
+
+**Lesson:** Never use a blanket `set_error_handler` that converts ALL errors to exceptions in a long-running daemon. Some PHP functions (like `stream_socket_accept`) intentionally generate warnings as part of normal operation.
+
+### Issue 7: MDM PID-5 "Undefined Array Key 1" — ACK=AE Rejection
+
+**Symptom:** Listener receives MDM, returns ACK=AE. Log shows:
+
+```
+[2026-04-28 14:06:53] Connection from 195.26.240.104:42728
+[2026-04-28 14:06:53]   Received 430 bytes
+[2026-04-28 14:06:53]   Message type: MDM^T02
+[2026-04-28 14:06:53]   CAUGHT EXCEPTION: Undefined array key 1
+[2026-04-28 14:06:53]   File: /var/www/localhost/htdocs/openemr/interface/orders/receive_hl7_results.inc.php:961
+[2026-04-28 14:06:53]   Result: ERROR - Exception: Undefined array key 1
+```
+
+**Root cause:** The OIE channel builds the PID segment with an empty patient name field:
+
+```
+PID|1|56112|56112||||||||||||||
+                  ^^ PID-5 is empty
+```
+
+At `receive_hl7_results.inc.php:961`:
+```php
+$tmp = explode($d2, $a[5]);   // explode on empty string → ['']
+$in_lname = rhl7Text($tmp[0]); // '' — works (single element)
+$in_fname = rhl7Text($tmp[1]); // UNDEFINED — array key 1 doesn't exist!
+```
+
+`explode('^', '')` returns `['']` (single element). `$tmp[1]` (first name) doesn't exist.
+
+**Why it didn't fail locally:** Before PR #28, there was no `set_error_handler`. "Undefined array key" was a PHP notice/warning that was silently ignored. The code continued, patient matching succeeded by pubpid, and the document was stored. After PR #28's error handler, this notice became a fatal exception.
+
+**Fix (PR #32 — merged):** Add null coalescing on all PID-5 name fields:
+
+```php
+$tmp = explode($d2, $a[5] ?? '');
+$in_lname = rhl7Text($tmp[0] ?? '');
+$in_fname = rhl7Text($tmp[1] ?? '');
+$in_mname = rhl7Text($tmp[2] ?? '');
+```
+
+### End-to-End Test — SUCCESS (2026-04-28)
+
+After merging PR #32, the full flow works:
+
+```
+[OIE Log]
+Processing: Lab Report_2026-04-28_56112.pdf~56112-20260428143000.pdf
+Account: 56112 | Category: Lab Report
+MDM^T02 built — ctrl: ECW_SFTP_20260428143612_4418 | doc: 56112_20260428143000 | HL7 len: 376
+MLLP ACK=AA — OpenEMR accepted
+Processed 1 file(s). Sleeping 60s...
+```
+
+File moved to `processed/` automatically. Document stored in patient Testecw Testecw (56112) chart on DEV OpenEMR.
+
+**Note on retry behavior:** The first MLLP attempt may show `result=DOWN — Connection refused` if the listener is in between restart cycles (the `timeout 4h` cycling). The channel retries on the next poll (60 seconds later) and succeeds. This is expected behavior.
+
+### Category Name Underscore Issue (Known, Not Blocking)
+
+The OIE channel extracts the category from the filename without replacing underscores:
+
+```
+Filename:  X-Ray_Reports_2026-04-28_56112.pdf
+Extracted: X-Ray_Reports  (underscore)
+OpenEMR:   X-Ray Reports  (space)
+```
+
+The SQL lookup `WHERE name = 'X-Ray_Reports'` won't match `X-Ray Reports`. The code falls back to the default MDM category (`gbl_mdm_category_name` global or `lab_results_category_name`).
+
+**This is NOT blocking** — documents are still stored, just under the fallback category. To fix properly:
+- **Option A:** Add `.replace(/_/g, ' ')` in the OIE channel JavaScript when extracting category name (requires channel redeployment)
+- **Option B:** Add underscore-to-space fallback in `receive_hl7_results.inc.php` TXA-2 category lookup
+- **Option C:** Create categories in OpenEMR with underscores to match exactly
+
+### Issue 8: Document Files Owned by Root — Cannot View in OpenEMR (QA Only)
+
+**Symptom:** Document accepted (ACK=AA), appears in patient chart, but clicking it shows:
+
+```
+The requested document is not present at the expected location on the filesystem
+or there are not sufficient permissions to access it.
+/var/www/localhost/htdocs/openemr/sites/default/documents/2/a1a71db3-0064-45e3-9efc-9f2f3558ca2d
+```
+
+**Root cause:** The MLLP listener runs as root (container entrypoint runs as root). Files created by the listener are owned by `root:root` with `drwx------` permissions. Apache (web server) runs as the `apache` user and cannot read them.
+
+```
+$ ls -la /var/www/localhost/htdocs/openemr/sites/default/documents/2/
+drwx------    2 root     root          4096 Apr 28 15:48 .
+drwxr-xr-x   16 apache   apache        4096 Apr 28 15:44 ..
+-rw-r--r--    1 root     root           175 Apr 28 15:44 a1a71c40-...
+-rw-r--r--    1 root     root        885403 Apr 28 15:48 a1a71db3-...
+```
+
+**Why DEV works but QA doesn't:** DEV had pre-existing document directories with correct ownership from earlier uploads through the web UI. QA was a fresher setup.
+
+**Immediate fix:** Fix existing file ownership:
+```bash
+docker exec openemr-qa-openemr-qa-1 chown -R apache:apache /var/www/localhost/htdocs/openemr/sites/default/documents/
+```
+
+**Permanent fix (PR #33 — merged):** Run the MLLP listener as the `apache` user in QA docker-compose:
+
+```yaml
+# Before (runs as root):
+timeout 4h php /var/www/localhost/htdocs/openemr/library/mllp_listener.php
+
+# After (runs as apache):
+su apache -s /bin/sh -c "timeout 4h php /var/www/localhost/htdocs/openemr/library/mllp_listener.php"
+```
+
+### QA/UAT OIE Channels Deployed (2026-04-28)
+
+Both channels successfully imported and deployed to UAT OIE (`207.244.237.174`):
+
+| Channel | ID | State | Target |
+|---------|------|-------|--------|
+| SFTP_eCW_Documents_to_OpenEMR | `sftp-ecw-docs-inbound-v4` | STARTED | `uat-openemr.doctorsexpress.ky:6662` |
+| ECW_SFTP_Control | `ecw-sftp-control-v1` | STARTED | Port 1234 on OIE |
+
+**QA End-to-End Test — SUCCESS:**
+
+```
+[UAT OIE Log — 2026-04-28 20:44:15]
+Processing: Lab Report_2026-04-28_56112.pdf~56112-20260428150000.pdf
+Account: 56112 | Category: Lab Report
+MDM^T02 built — ctrl: ECW_SFTP_20260428154415_2614 | doc: 56112_20260428150000 | HL7 len: 376
+MLLP ACK=AA — OpenEMR accepted
+Processed 1 file(s). Sleeping 60s...
+```
+
+**Note:** Both DEV and UAT OIE channels poll the same SFTP directory (`/documents` on 195.26.254.231). When testing one environment, stop the other's channel to prevent race conditions:
+- DEV: `curl -sL 'http://195.26.240.104:1234/ecw-sftp-control?action=stop'`
+- UAT: `curl -sL 'http://207.244.237.174:1234/ecw-sftp-control?action=start'`
+
+### QA OpenEMR Configuration Done
+
+| Setting | Value |
+|---------|-------|
+| Enable Inbound MLLP Listener | Checked |
+| MLLP Listener Port | 6661 (container port — host maps 6662→6661) |
+| MLLP Allowed Source IPs | Empty (accept all) |
+| Patient pubpid 56112 | Set for Testecw Testecw |
+
+### All PRs Created (Complete List)
+
+| PR | Title | Status | Branch |
+|----|-------|--------|--------|
+| #27 | Merge dev into QA — SFTP eCW Documents inbound | Merged | dev → qa |
+| #28 | fix: MLLP listener crash on stale DB connection | Merged | sftp-ecw-documents-inbound → dev |
+| #29 | feat: add MLLP port mappings to dev and qa docker-compose | Merged | sftp-ecw-documents-inbound → dev |
+| #30 | feat: auto-start MLLP listener on container boot | Merged | sftp-ecw-documents-inbound → dev |
+| #31 | fix: MLLP listener crash loop — scope error handler | Merged | sftp-ecw-documents-inbound → dev |
+| #32 | fix: MDM PID-5 undefined array key causing ACK=AE | Merged | sftp-ecw-documents-inbound → dev |
+| #33 | fix: run MLLP listener as apache user on QA | Merged | sftp-ecw-documents-inbound → dev |
+| #34 | Merge dev into QA — apache user fix | Merged | dev → qa |
+
+### Current Status (2026-04-28 Evening)
+
+#### DEV Environment
+
+| Component | Status |
+|-----------|--------|
+| OIE SFTP channel (195.26.240.104) | STARTED |
+| OIE Control channel (195.26.240.104) | STARTED |
+| Port 6661 (cloud firewall) | Open |
+| MLLP listener auto-start | Working |
+| End-to-end test | **SUCCESS** — ACK=AA |
+| Documents viewable | Yes |
+
+#### QA/UAT Environment
+
+| Component | Status |
+|-----------|--------|
+| OIE SFTP channel (207.244.237.174) | STARTED |
+| OIE Control channel (207.244.237.174) | STARTED |
+| Port 6662 (cloud firewall) | Open |
+| MLLP listener auto-start | Working |
+| End-to-end test | **SUCCESS** — ACK=AA |
+| Documents viewable | Pending PR #34 merge (apache user fix) |
+| OpenEMR globals configured | Done |
+| Patient pubpid set (56112) | Done |
+
+### Remaining Tasks
+
+| Task | Who | Status |
+|------|-----|--------|
+| Fix category underscore→space mapping | Dev | Low priority — not blocking |
+| Fix existing QA document ownership (`chown`) | DevOps (Umer) | Pending |
+| Create document categories matching eCW types | Admin | Pending (both DEV and QA) |
+| Confirm eCW filename format with Sophia | Dev | Pending |
+| Map all eCW patient account numbers to pubpid | Admin | Pending (both DEV and QA) |
+| Production deployment planning | Team | Future |
+
+### Debugging Cheat Sheet
+
+```bash
+# ── DEV ──
+docker exec openemr-dev-openemr-dev-1 tail -50 /var/log/mllp_listener.log
+docker exec openemr-dev-openemr-dev-1 pgrep -f mllp_listener
+docker exec openemr-dev-openemr-dev-1 netstat -tlnp | grep 6661
+nc -zv dev-openemr.doctorsexpress.ky 6661 -w 5
+docker exec openemr-dev-openemr-dev-1 pkill -f mllp_listener.php
+curl -sL 'http://195.26.240.104:1234/ecw-sftp-control?action=status'
+curl -sL 'http://195.26.240.104:1234/ecw-sftp-control?action=stop'
+curl -sL 'http://195.26.240.104:1234/ecw-sftp-control?action=start'
+
+# ── QA/UAT ──
+docker exec openemr-qa-openemr-qa-1 tail -50 /var/log/mllp_listener.log
+docker exec openemr-qa-openemr-qa-1 pgrep -f mllp_listener
+docker exec openemr-qa-openemr-qa-1 netstat -tlnp | grep 6661
+nc -zv uat-openemr.doctorsexpress.ky 6662 -w 5
+docker exec openemr-qa-openemr-qa-1 pkill -f mllp_listener.php
+curl -sL 'http://207.244.237.174:1234/ecw-sftp-control?action=status'
+curl -sL 'http://207.244.237.174:1234/ecw-sftp-control?action=stop'
+curl -sL 'http://207.244.237.174:1234/ecw-sftp-control?action=start'
+
+# ── SFTP ──
+sshpass -p '23Y32!!24@#11' sftp nexgen_sftp@195.26.254.231 <<< 'ls documents/'
+sshpass -p '23Y32!!24@#11' sftp nexgen_sftp@195.26.254.231 <<< 'ls documents/processed/'
+sshpass -p '23Y32!!24@#11' sftp nexgen_sftp@195.26.254.231 <<< 'ls documents/error/'
+```

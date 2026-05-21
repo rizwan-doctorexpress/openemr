@@ -50,7 +50,6 @@ function hl7Text($s)
     $s = str_replace('~', '\\R\\', $s);
     $s = str_replace('&', '\\T\\', $s);
     $s = str_replace("\r", '\\X0d\\', $s);
-    $s = str_replace("\n", '\\X0a\\', $s);
     return $s;
 }
 
@@ -146,6 +145,7 @@ function loadPayerInfo($pid, $date = '')
     foreach ($payers as $key => $drow) {
         // Very important to check for a missing provider because
         // that indicates no insurance as of the given date.
+        
         if (empty($drow['provider'])) {
             continue;
         }
@@ -225,7 +225,7 @@ function gen_hl7_order($orderid, &$out)
     $d1 . $porow['recv_app_id'] .   // Receiving Application ID
     $d1 . $porow['recv_fac_id'] .   // Receiving Facility ID
     $d1 . date('YmdHis', $today) .  // Date and time of this message
-    $d1 . ($porow['api_key_value'] ?? '') . // Security (API Key)
+    $d1 .
     $d1 . 'ORM' . $d2 . 'O01' .     // Message Type
     $d1 . str_pad((string)$orderid, 4, "0", STR_PAD_LEFT) .  // Unique Message Number
     $d1 . $porow['DorP'] .          // D=Debugging, P=Production
@@ -476,7 +476,7 @@ function gen_hl7_order($orderid, &$out)
  * @param  string  $out   The HL7 text to be sent.
  * @return string         Error text, or empty if no errors.
  */
-function send_hl7_order($ppid, $out, $audit_event_type = 'proc_order_xmit')
+function send_hl7_order($ppid, $out)
 {
     global $srcdir;
 
@@ -651,11 +651,6 @@ function send_hl7_order($ppid, $out, $audit_event_type = 'proc_order_xmit')
             $options['auth'] = [$pprow['login'], $pprow['password']];
         }
 
-        if (!empty($pprow['api_key_value'])) {
-            $headerName = !empty($pprow['api_key_name']) ? $pprow['api_key_name'] : 'X-API-Key';
-            $options['headers'][$headerName] = $pprow['api_key_value'];
-        }
-
         try {
             $client = new Client();
             $response = $client->post($url, $options);
@@ -675,9 +670,9 @@ function send_hl7_order($ppid, $out, $audit_event_type = 'proc_order_xmit')
 
   // Falling through to here indicates success.
     EventAuditLogger::instance()->newEvent(
-        $audit_event_type,
-        $_SESSION['authUser'] ?? 'system',
-        $_SESSION['authProvider'] ?? '',
+        "proc_order_xmit",
+        $_SESSION['authUser'],
+        $_SESSION['authProvider'],
         1,
         "ID: $msgid Protocol: $protocol Host: $remote_host"
     );

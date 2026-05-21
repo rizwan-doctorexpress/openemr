@@ -1753,6 +1753,20 @@ $GLOBALS_METADATA = array(
             xl('ID of the HL7 message template for MDM^T10 (document replacement). Leave empty to use the default MDM^T10 template.')
         ),
 
+        'pn_push_enabled' => array(
+            xl('Enable Progress Notes Push'),
+            'bool',                           // data type
+            '0',                              // default
+            xl('When enabled, saving clinical notes triggers an ORU^R01 HL7 message with embedded PDF to the configured endpoint (e.g., eCW).')
+        ),
+
+        'pn_push_provider_id' => array(
+            xl('Progress Notes Push Procedure Provider ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('The procedure provider ID (ppid) for the ORU^R01 progress notes push endpoint. Configure host:port in Procedures > Providers.')
+        ),
+
         'adt_push_enabled' => array(
             xl('Enable ADT Patient Push'),
             'bool',                           // data type

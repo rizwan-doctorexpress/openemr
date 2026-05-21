@@ -104,6 +104,10 @@ if (!empty($count)) {
     }
 }
 
+// Push progress notes as ORU^R01 to configured endpoint (if enabled)
+require_once("$srcdir/pn_push_listener.php");
+pn_push_send($_SESSION['pid'], $_SESSION['encounter']);
+
 formHeader("Redirecting....");
 formJump();
 formFooter();
