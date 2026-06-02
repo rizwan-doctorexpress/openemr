@@ -340,15 +340,17 @@ function rhl7MimeType($fileext)
  */
 function rhl7DecodeData($enctype, &$src)
 {
-    if ($enctype == 'Base64') {
+    $enctype_lower = strtolower($enctype);
+
+    if ($enctype_lower == 'base64') {
         return base64_decode($src);
     }
 
-    if ($enctype == 'A') {
+    if ($enctype_lower == 'a') {
         return rhl7Text($src);
     }
 
-    if ($enctype == 'Hex') {
+    if ($enctype_lower == 'hex') {
         $data = '';
         for ($i = 0; $i < strlen($src) - 1; $i += 2) {
             $data .= chr(hexdec($src[$i] . $src[$i + 1]));

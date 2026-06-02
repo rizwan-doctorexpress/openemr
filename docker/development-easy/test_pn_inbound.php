@@ -62,17 +62,21 @@ $fname = $patient['fname'];
 $dob = str_replace('-', '', $patient['DOB']);
 $sex = strtoupper(substr($patient['sex'] ?? 'U', 0, 1));
 
-$oru = "MSH|^~\\&|eCW|IFDECD|OPENEMR|DE_FAC|$timestamp||ORU^R01|ECWPN$timestamp|P|2.3\r";
-// PID must have enough fields for the parser (up to PID.19 for SSN)
-// PID: 1=setID, 2=extID(pubpid), 3=empty, 4=altID(pid), 5=name, 6=maiden, 7=DOB, 8=sex,
-//      9=alias, 10=race, 11=address, 12=county, 13=phone, 14-18=empty, 19=SSN
-$oru .= "PID|1|$pubpid||{$patient['pid']}|$lname^$fname||$dob|$sex|||123 Main St^^George Town^KY^KY1-1234||555-1234||||||\r";
-$oru .= "PV1|1|O|||||2002001593^Provider^Test||||||||||||ENC001\r";
-$oru .= "ORC|RE||PN-ECW-$timestamp\r";
-$oru .= "OBR|1||PN-ECW-$timestamp|11506-3^Progress Note|||$timestamp\r";
-$oru .= "OBX|1|ED|11506-3^Progress Note||^Application^PDF^Base64^$b64_pdf\r";
+// eCW Progress Notes Outbound Spec (July 2019): MSH version 2.2
+$oru = "MSH|^~\\&|eCW|IFDECD|OPENEMR|DE_FAC|$timestamp||ORU^R01|ECWPN$timestamp|P|2.2\r";
+// PID per eCW spec: PID-2=Internal ID (blank ok), PID-4=Account Number, PID-18=Encounter ID
+$sex_full = ($sex === 'M') ? 'Male' : (($sex === 'F') ? 'Female' : 'Unknown');
+$enc_id = "ENC-$timestamp";
+$order_no = "PN-ECW-$timestamp";
+$oru .= "PID||{$patient['pid']}||$pubpid|$lname^$fname^||$dob|$sex_full|||123 Main St^^George Town^KY^KY1-1234||555-1234|||||$enc_id||||||||||||\r";
+// PV1: PV1-2=Encounter ID, PV1-7=Attending Provider, PV1-45=Lock Date
+$oru .= "PV1|1|$enc_id|||||2002001593^$lname^$fname^||||||||||||||||||||||||||||||||||||||$timestamp\r";
+// OBR: No ORC per eCW spec, OBR-4=ECWNOTE, OBR-22=Result DateTime, OBR-25=S
+$oru .= "OBR|||$order_no|ECWNOTE|||$timestamp|||||||||$order_no||||||$timestamp|||S||||||||,||ECWUSER||||||\r";
+// OBX: OBX-3=PROGRESS NOTE^PROGRESS NOTE, OBX-5=^AP^PDF^base64^{data}
+$oru .= "OBX|1|ED|PROGRESS NOTE^PROGRESS NOTE^^||^AP^PDF^base64^$b64_pdf|||\r";
 
-echo "    ORU segments: MSH, PID, PV1, ORC, OBR, OBX\n";
+echo "    ORU segments: MSH, PID, PV1, OBR, OBX (no ORC per eCW spec)\n";
 echo "    Message size: " . strlen($oru) . " bytes\n";
 
 // Step 4: Simulate the CH-N OIE transformation (ORU→MDM)
@@ -92,15 +96,14 @@ foreach ($segs as $seg) {
         $fields[8] = 'MDM^T02';
         $outSegs[] = implode('|', $fields);
     } elseif ($segType === 'PID') {
-        // Ensure pubpid is in PID.3
-        $pidExtId = explode('^', $fields[2] ?? '')[0];  // PID.2
-        $pidId = explode('^', $fields[3] ?? '')[0];      // PID.3
-        $pidAltId = explode('^', $fields[4] ?? '')[0];   // PID.4
-        // Use PID.2 (account number) as pubpid in PID.3
-        if (!empty($pidExtId)) {
-            $fields[3] = $pidExtId;
-        } elseif (!empty($pidAltId)) {
-            $fields[3] = $pidAltId;
+        // eCW spec: PID-2=Internal ID, PID-3=MRN, PID-4=eCW Account Number
+        // Prefer PID.4 (Account Number) > PID.3 (MRN) > PID.2 (Internal ID)
+        $pidExtId = explode('^', $fields[2] ?? '')[0];  // PID.2 Internal ID
+        $pidId = explode('^', $fields[3] ?? '')[0];      // PID.3 MRN
+        $pidAltId = explode('^', $fields[4] ?? '')[0];   // PID.4 eCW Account Number
+        $mappedPubpid = $pidAltId ?: $pidId ?: $pidExtId;
+        if (!empty($mappedPubpid)) {
+            $fields[3] = $mappedPubpid;
         }
         $outSegs[] = implode('|', $fields);
     } elseif ($segType === 'PV1') {
