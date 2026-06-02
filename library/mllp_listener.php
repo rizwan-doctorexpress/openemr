@@ -493,7 +493,7 @@ function mllp_oru_has_embedded_document($hl7)
  *
  * Performs the same transformation as the OIE CH-N channel:
  *   - MSH-9: ORU^R01 → MDM^T02
- *   - PID.3: set from PID.2 (eCW account number = pubpid)
+ *   - PID.3: set from PID.4 (eCW Account Number) > PID.3 (MRN) > PID.2 (Internal ID)
  *   - ORC: removed
  *   - OBR: replaced with TXA segment (Progress Notes category)
  *   - OBX: passed through (Base64 PDF)
@@ -522,10 +522,12 @@ function mllp_transform_oru_to_mdm($hl7)
             $fields[8] = 'MDM^T02';
             $out[] = implode($d1, $fields);
         } elseif ($seg_type === 'PID') {
-            // Map PID.2 (eCW account number) → PID.3 (pubpid for patient matching)
-            $pid2 = explode('^', $fields[2] ?? '')[0];
-            $pid4 = explode('^', $fields[4] ?? '')[0];
-            $pubpid = $pid2 ?: $pid4;
+            // eCW spec: PID-2 = Internal ID, PID-3 = MRN, PID-4 = eCW Account Number
+            // Map preferred ID → PID.3 (pubpid for patient matching)
+            $pid2 = explode('^', $fields[2] ?? '')[0];  // PID.2 Internal ID
+            $pid3 = explode('^', $fields[3] ?? '')[0];  // PID.3 MRN
+            $pid4 = explode('^', $fields[4] ?? '')[0];  // PID.4 eCW Account Number
+            $pubpid = $pid4 ?: $pid3 ?: $pid2;           // Account Number preferred
             if (!empty($pubpid)) {
                 $fields[3] = $pubpid;
             }
