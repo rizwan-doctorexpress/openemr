@@ -130,7 +130,12 @@ function adt_push_on_patient_updated(PatientUpdatedEvent $event): void
     }
 
     // Guard: Patient must have a valid pid
+    // Note: getNewPatientData() may return a flat array (from databaseUpdate)
+    // or a ProcessingResult-style array [0 => [...]] (from update-by-UUID).
     $newData = $event->getNewPatientData();
+    if (isset($newData[0]) && is_array($newData[0])) {
+        $newData = $newData[0];
+    }
     $pid = $newData['pid'] ?? 0;
     if (empty($pid)) {
         return;

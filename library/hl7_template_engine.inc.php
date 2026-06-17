@@ -264,14 +264,37 @@ function get_placeholder_reference()
             '{patient.city}'       => 'City',
             '{patient.state}'      => 'State',
             '{patient.zip}'        => 'Postal Code',
-            '{patient.phone_home}' => 'Home Phone',
-            '{patient.phone_biz}'  => 'Business Phone',
-            '{patient.ss}'         => 'SSN',
+            '{patient.phone_home}' => 'Home Phone (formatted)',
+            '{patient.phone_biz}'  => 'Business Phone (formatted)',
+            '{patient.phone_home_raw}' => 'Home Phone (10 digits only for eCW)',
+            '{patient.phone_biz_raw}'  => 'Business Phone (10 digits only for eCW)',
+            '{patient.phone_email}'    => 'Home Phone^Email composite (no trailing ^ if no email)',
+            '{patient.email}'      => 'Email Address',
+            '{patient.ss}'         => 'SSN (formatted)',
+            '{patient.ss_raw}'     => 'SSN (9 digits only for eCW)',
+            '{patient.race}'       => 'Race',
+            '{patient.ethnicity}'  => 'Ethnicity',
+            '{patient.language}'   => 'Primary Language',
+            '{patient.marital_status}' => 'Marital Status',
         ),
-        'Provider Data' => array(
+        'Provider Data (MDM/SIU/DFT)' => array(
             '{provider.npi}'   => 'NPI Number',
             '{provider.fname}' => 'First Name',
             '{provider.lname}' => 'Last Name',
+        ),
+        'Provider Data (ADT — Attending)' => array(
+            '{provider.att_npi}'   => 'Attending NPI',
+            '{provider.att_fname}' => 'Attending First Name',
+            '{provider.att_lname}' => 'Attending Last Name',
+            '{provider.att_mname}' => 'Attending Middle Name',
+            '{provider.att_full}'  => 'Attending: NPI^Last^First^MI (empty if none)',
+        ),
+        'Provider Data (ADT — Referring)' => array(
+            '{provider.ref_npi}'   => 'Referring NPI',
+            '{provider.ref_fname}' => 'Referring First Name',
+            '{provider.ref_lname}' => 'Referring Last Name',
+            '{provider.ref_mname}' => 'Referring Middle Name',
+            '{provider.ref_full}'  => 'Referring: NPI^Last^First^MI (empty if none)',
         ),
         'Document Data' => array(
             '{doc.id}'            => 'Document ID',
@@ -392,7 +415,33 @@ function load_mdm_template($template_id = null)
  */
 function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
 {
-    $msgid = 'ADT' . str_pad((string)($pdrow['pid'] ?? '0'), 8, "0", STR_PAD_LEFT) . date('His', $today);
+    $msgid = str_pad((string)($pdrow['pid'] ?? '0'), 7, "0", STR_PAD_LEFT) . date('His', $today);
+    $msgid = substr($msgid, 0, 11); // eCW max 11 chars
+
+    // SSN digits only for eCW
+    $ssRaw = function_exists('hl7SSNRaw')
+        ? hl7SSNRaw($pdrow['ss'] ?? '')
+        : preg_replace('/\D/', '', $pdrow['ss'] ?? '');
+
+    // Phone digits only for eCW (10 digits, no formatting)
+    $phoneHomeRaw = function_exists('hl7PhoneDigits')
+        ? hl7PhoneDigits($pdrow['phone_home'] ?? '')
+        : preg_replace('/\D/', '', $pdrow['phone_home'] ?? '');
+    $phoneBizRaw = function_exists('hl7PhoneDigits')
+        ? hl7PhoneDigits($pdrow['phone_biz'] ?? '')
+        : preg_replace('/\D/', '', $pdrow['phone_biz'] ?? '');
+
+    // Composite phone^email (no trailing ^ when email is empty)
+    $email = hl7Text($pdrow['email'] ?? '');
+    $phoneEmail = $phoneHomeRaw . (!empty($email) ? '^' . $email : '');
+
+    // Composite provider strings (NPI^Last^First^MI or empty)
+    $attFull = function_exists('hl7Provider')
+        ? hl7Provider($pdrow, 'att')
+        : '';
+    $refFull = function_exists('hl7Provider')
+        ? hl7Provider($pdrow, 'ref')
+        : '';
 
     return array(
         // Patient
@@ -409,7 +458,33 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
         '{patient.zip}'        => hl7Zip($pdrow['postal_code'] ?? ''),
         '{patient.phone_home}' => hl7Phone($pdrow['phone_home'] ?? ''),
         '{patient.phone_biz}'  => hl7Phone($pdrow['phone_biz'] ?? ''),
+        '{patient.phone_home_raw}' => $phoneHomeRaw,
+        '{patient.phone_biz_raw}'  => $phoneBizRaw,
+        // Composite: phone^email (no trailing ^ when email is empty)
+        '{patient.phone_email}'    => $phoneEmail,
         '{patient.ss}'         => hl7SSN($pdrow['ss'] ?? ''),
+        '{patient.ss_raw}'     => $ssRaw,
+        '{patient.email}'      => hl7Text($pdrow['email'] ?? ''),
+        '{patient.race}'       => hl7Text($pdrow['race'] ?? ''),
+        '{patient.ethnicity}'  => hl7Text($pdrow['ethnicity'] ?? ''),
+        '{patient.language}'   => hl7Text($pdrow['language'] ?? ''),
+        '{patient.marital_status}' => hl7Text($pdrow['status'] ?? ''),
+
+        // Attending provider (individual components)
+        '{provider.att_npi}'   => hl7Text($pdrow['att_npi'] ?? ''),
+        '{provider.att_lname}' => hl7Text($pdrow['att_lname'] ?? ''),
+        '{provider.att_fname}' => hl7Text($pdrow['att_fname'] ?? ''),
+        '{provider.att_mname}' => hl7Text($pdrow['att_mname'] ?? ''),
+        // Composite: NPI^Last^First^MI or empty when no provider
+        '{provider.att_full}'  => $attFull,
+
+        // Referring provider (individual components)
+        '{provider.ref_npi}'   => hl7Text($pdrow['ref_npi'] ?? ''),
+        '{provider.ref_lname}' => hl7Text($pdrow['ref_lname'] ?? ''),
+        '{provider.ref_fname}' => hl7Text($pdrow['ref_fname'] ?? ''),
+        '{provider.ref_mname}' => hl7Text($pdrow['ref_mname'] ?? ''),
+        // Composite: NPI^Last^First^MI or empty when no provider
+        '{provider.ref_full}'  => $refFull,
 
         // Event
         '{event.type}' => $event_type,

@@ -63,14 +63,22 @@ function mllp_hl7_decode($s)
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ADT Handler — Patient Registration (A04) / Demographics Update (A08)
+// ADT Handler — Patient Registration (A04/A28) / Demographics Update (A08/A31)
 // ══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Process an inbound ADT^A04 or ADT^A08 message.
+ * Process an inbound ADT message for patient create/update.
  *
- * A04 = Register a patient (create if new, update if exists)
- * A08 = Update patient information
+ * Supported event types (per eCW ADT spec, Jul 2025):
+ *   A04 = Register a patient (create if new, update if exists)
+ *   A28 = Add Person Information — alias for A04 (eCW may send either)
+ *   A08 = Update patient information
+ *   A31 = Update Person Information — alias for A08 (eCW may send either)
+ *
+ * Patient matching priority:
+ *   1. pubpid (PID-2 — eCW Account Number)
+ *   2. SSN + name + DOB (via match_patient())
+ *   3. PID-3 as internal pid (fallback)
  *
  * @param  string $hl7  Raw HL7 ADT message
  * @return string       Empty on success, error message on failure
@@ -92,7 +100,7 @@ function receive_hl7_adt($hl7)
         $msh = $segments['MSH'][0];
         $pid = $segments['PID'][0];
 
-        // Determine event type (A04, A08, etc.)
+        // Determine event type (A04, A08, A28, A31, etc.)
         $msg_type = $msh[8] ?? '';
         $event_type = '';
         if (!empty($segments['EVN'])) {
@@ -104,6 +112,14 @@ function receive_hl7_adt($hl7)
             $event_type = $parts[1] ?? 'A04';
         }
 
+        // Normalize aliases: A28 → A04 (register), A31 → A08 (update)
+        $normalized_event = $event_type;
+        if ($event_type === 'A28') {
+            $normalized_event = 'A04';
+        } elseif ($event_type === 'A31') {
+            $normalized_event = 'A08';
+        }
+
         // Extract patient demographics from PID
         $patient = extract_pid_demographics($pid, $d2);
 
@@ -111,21 +127,59 @@ function receive_hl7_adt($hl7)
             return 'ADT message: PID-5 patient name is required';
         }
 
-        // Try to match existing patient
-        require_once($GLOBALS['srcdir'] . '/../interface/orders/receive_hl7_results.inc.php');
-        $ptarr = [
-            'ss'    => $patient['ss'],
-            'fname' => $patient['fname'],
-            'lname' => $patient['lname'],
-            'DOB'   => $patient['DOB'],
-        ];
-        $match_pid = match_patient($ptarr);
+        // ── Patient Matching (pubpid-first, then SSN/name/DOB, then pid fallback) ──
+        $match_pid = 0;
+
+        // Priority 1: Match by pubpid (eCW Account Number from PID-2)
+        if (!empty($patient['pubpid'])) {
+            $pubpid_row = sqlQuery(
+                "SELECT pid FROM patient_data WHERE pubpid = ? LIMIT 1",
+                [$patient['pubpid']]
+            );
+            if (!empty($pubpid_row['pid'])) {
+                $match_pid = (int)$pubpid_row['pid'];
+            }
+        }
+
+        // Priority 2: Match by SSN + name + DOB (existing match_patient function)
+        if ($match_pid === 0) {
+            require_once($GLOBALS['srcdir'] . '/../interface/orders/receive_hl7_results.inc.php');
+            $ptarr = [
+                'ss'    => $patient['ss'],
+                'fname' => $patient['fname'],
+                'lname' => $patient['lname'],
+                'DOB'   => $patient['DOB'],
+                'sex'   => $patient['sex'],
+            ];
+            $match_pid = match_patient($ptarr);
+        }
+
+        // Priority 3: Try PID-3 as internal pid (fallback)
+        if ($match_pid <= 0 && !empty($patient['ext_pid'])) {
+            $ext_row = sqlQuery(
+                "SELECT pid FROM patient_data WHERE pid = ? LIMIT 1",
+                [$patient['ext_pid']]
+            );
+            if (!empty($ext_row['pid'])) {
+                $match_pid = (int)$ext_row['pid'];
+            }
+        }
+
+        // ── Determine action based on event type and match result ──
+        // A04/A28: Register (create if new, update if exists)
+        // A08/A31: Update (must find existing, create if not found)
 
         if ($match_pid > 0) {
             // Patient found — update demographics
+            $updatable_fields = [
+                'fname', 'lname', 'mname', 'DOB', 'sex',
+                'street', 'city', 'state', 'postal_code',
+                'phone_home', 'phone_biz', 'ss', 'pubpid',
+                'email', 'race', 'ethnicity', 'language', 'status',
+            ];
             $update_fields = [];
             $update_binds = [];
-            foreach (['fname', 'lname', 'mname', 'DOB', 'sex', 'street', 'city', 'state', 'postal_code', 'phone_home', 'phone_biz', 'ss', 'pubpid'] as $field) {
+            foreach ($updatable_fields as $field) {
                 if (!empty($patient[$field])) {
                     $update_fields[] = "$field = ?";
                     $update_binds[] = $patient[$field];
@@ -145,30 +199,26 @@ function receive_hl7_adt($hl7)
                 "",
                 1,
                 "ADT^$event_type received - Updated patient PID: $match_pid ({$patient['lname']}, {$patient['fname']})"
+                . ($event_type !== $normalized_event ? " [alias for $normalized_event]" : "")
             );
-        } elseif ($match_pid === 0) {
-            // No match — create new patient
+        } elseif ($match_pid === 0 || $match_pid === -1) {
+            // No match (0) or ambiguous match (-1) — create new patient
             $new_pid = create_patient_from_hl7($patient);
             if ($new_pid <= 0) {
                 return 'ADT: Failed to create patient record';
             }
 
+            $note = ($match_pid === -1)
+                ? "Ambiguous match, created new PID: $new_pid. Manual review needed."
+                : "Created patient PID: $new_pid";
+
             EventAuditLogger::instance()->newEvent(
                 "mllp_adt_receive",
                 "system",
                 "",
-                1,
-                "ADT^$event_type received - Created patient PID: $new_pid ({$patient['lname']}, {$patient['fname']})"
-            );
-        } else {
-            // Ambiguous match (-1) — create anyway with note
-            $new_pid = create_patient_from_hl7($patient);
-            EventAuditLogger::instance()->newEvent(
-                "mllp_adt_receive",
-                "system",
-                "",
-                0,
-                "ADT^$event_type received - Ambiguous match, created new PID: $new_pid ({$patient['lname']}, {$patient['fname']}). Manual review needed."
+                ($match_pid === -1) ? 0 : 1,
+                "ADT^$event_type received - $note ({$patient['lname']}, {$patient['fname']})"
+                . ($event_type !== $normalized_event ? " [alias for $normalized_event]" : "")
             );
         }
 
@@ -181,17 +231,32 @@ function receive_hl7_adt($hl7)
 /**
  * Extract patient demographics from a PID segment.
  *
+ * Supports eCW ADT format fields (Jul 2025 spec):
+ *   PID-2:  eCW Account Number (pubpid)
+ *   PID-3:  External Patient ID (Vendor MRN)
+ *   PID-5:  Patient Name (Last^First^MI)
+ *   PID-7:  Date of Birth (YYYYMMDD)
+ *   PID-8:  Sex (M/F/U or Male/Female)
+ *   PID-10: Race
+ *   PID-11: Address (Street^^City^State^ZIP)
+ *   PID-13: Home Phone^Email
+ *   PID-14: Business Phone
+ *   PID-15: Primary Language
+ *   PID-16: Marital Status
+ *   PID-19: SSN (digits only or with dashes)
+ *   PID-22: Ethnicity
+ *
  * @param  array  $pid  PID segment fields
  * @param  string $d2   Component delimiter (^)
  * @return array        Patient data keyed by OpenEMR field names
  */
 function extract_pid_demographics($pid, $d2)
 {
-    // PID-2: External Patient ID (pubpid)
-    $pubpid = $pid[2] ?? '';
+    // PID-2: External Patient ID / eCW Account Number (pubpid)
+    $pubpid = explode($d2, $pid[2] ?? '')[0];
 
-    // PID-3: Patient ID (internal)
-    $ext_pid = $pid[3] ?? '';
+    // PID-3: Patient ID (internal / Vendor MRN)
+    $ext_pid = explode($d2, $pid[3] ?? '')[0];
 
     // PID-5: Patient Name (lname^fname^mname)
     $name_parts = explode($d2, $pid[5] ?? '');
@@ -206,14 +271,17 @@ function extract_pid_demographics($pid, $d2)
         $dob = substr($dob_raw, 0, 4) . '-' . substr($dob_raw, 4, 2) . '-' . substr($dob_raw, 6, 2);
     }
 
-    // PID-8: Sex (M/F/U)
-    $sex_raw = strtoupper($pid[8] ?? '');
+    // PID-8: Sex (M/F/U — eCW may send full words like "Male"/"Female")
+    $sex_raw = strtoupper(trim($pid[8] ?? ''));
     $sex = 'Unassigned';
-    if ($sex_raw === 'M') {
+    if ($sex_raw === 'M' || $sex_raw === 'MALE') {
         $sex = 'Male';
-    } elseif ($sex_raw === 'F') {
+    } elseif ($sex_raw === 'F' || $sex_raw === 'FEMALE') {
         $sex = 'Female';
     }
+
+    // PID-10: Race
+    $race = mllp_hl7_decode(explode($d2, $pid[10] ?? '')[0]);
 
     // PID-11: Address (street^^city^state^zip)
     $addr_parts = explode($d2, $pid[11] ?? '');
@@ -222,14 +290,28 @@ function extract_pid_demographics($pid, $d2)
     $state = mllp_hl7_decode($addr_parts[3] ?? '');
     $postal_code = mllp_hl7_decode($addr_parts[4] ?? '');
 
-    // PID-13: Home Phone
-    $phone_home = mllp_hl7_decode($pid[13] ?? '');
+    // PID-13: Home Phone^Email (eCW sends phone as digits or formatted)
+    $pid13_parts = explode($d2, $pid[13] ?? '');
+    $phone_home_raw = mllp_hl7_decode($pid13_parts[0] ?? '');
+    $phone_home = adt_normalize_phone($phone_home_raw);
+    $email = mllp_hl7_decode($pid13_parts[1] ?? '');
 
     // PID-14: Business Phone
-    $phone_biz = mllp_hl7_decode($pid[14] ?? '');
+    $phone_biz_raw = mllp_hl7_decode($pid[14] ?? '');
+    $phone_biz = adt_normalize_phone($phone_biz_raw);
 
-    // PID-19: SSN
-    $ss = mllp_hl7_decode($pid[19] ?? '');
+    // PID-15: Primary Language
+    $language = mllp_hl7_decode($pid[15] ?? '');
+
+    // PID-16: Marital Status (maps to patient_data.status)
+    $marital_status = mllp_hl7_decode($pid[16] ?? '');
+
+    // PID-19: SSN (may arrive as digits-only "123456789" or with dashes "123-45-6789")
+    $ss_raw = mllp_hl7_decode($pid[19] ?? '');
+    $ss = adt_normalize_ssn($ss_raw);
+
+    // PID-22: Ethnicity
+    $ethnicity = mllp_hl7_decode(explode($d2, $pid[22] ?? '')[0]);
 
     return [
         'ext_pid'     => $ext_pid,
@@ -246,11 +328,59 @@ function extract_pid_demographics($pid, $d2)
         'phone_home'  => $phone_home,
         'phone_biz'   => $phone_biz,
         'ss'          => $ss,
+        'email'       => $email,
+        'race'        => $race,
+        'ethnicity'   => $ethnicity,
+        'language'    => $language,
+        'status'      => $marital_status,
     ];
 }
 
 /**
+ * Normalize a phone number for storage.
+ *
+ * Accepts both eCW digit format (5551234567) and formatted ((555)123-4567).
+ * Stores as formatted for OpenEMR display: (NNN) NNN-NNNN.
+ *
+ * @param  string $phone  Raw phone value
+ * @return string         Formatted phone or original if not 10 digits
+ */
+function adt_normalize_phone($phone)
+{
+    $digits = preg_replace('/\D/', '', $phone);
+    // Handle 11-digit numbers starting with 1 (country code)
+    if (strlen($digits) === 11 && $digits[0] === '1') {
+        $digits = substr($digits, 1);
+    }
+    if (strlen($digits) === 10) {
+        return '(' . substr($digits, 0, 3) . ') ' . substr($digits, 3, 3) . '-' . substr($digits, 6, 4);
+    }
+    return $phone; // Return original if not a standard 10-digit US phone
+}
+
+/**
+ * Normalize SSN for storage.
+ *
+ * Accepts both digit-only (123456789) and dashed (123-45-6789) format.
+ * Stores with dashes for OpenEMR: NNN-NN-NNNN.
+ *
+ * @param  string $ss  Raw SSN value
+ * @return string      Formatted SSN or original if not 9 digits
+ */
+function adt_normalize_ssn($ss)
+{
+    $digits = preg_replace('/\D/', '', $ss);
+    if (strlen($digits) === 9) {
+        return substr($digits, 0, 3) . '-' . substr($digits, 3, 2) . '-' . substr($digits, 5, 4);
+    }
+    return $ss;
+}
+
+/**
  * Create a new patient record from HL7 demographics.
+ *
+ * Stores all eCW ADT fields including email, race, ethnicity, language,
+ * and marital status (patient_data.status).
  *
  * @param  array $patient  Patient data from extract_pid_demographics()
  * @return int             New patient PID, or 0 on failure
@@ -269,6 +399,7 @@ function create_patient_from_hl7($patient)
         "DOB = ?, sex = ?, " .
         "street = ?, city = ?, state = ?, postal_code = ?, " .
         "phone_home = ?, phone_biz = ?, ss = ?, " .
+        "email = ?, race = ?, ethnicity = ?, language = ?, status = ?, " .
         "date = NOW(), regdate = NOW()";
 
     sqlInsert($sql, [
@@ -287,6 +418,11 @@ function create_patient_from_hl7($patient)
         $patient['phone_home'],
         $patient['phone_biz'],
         $patient['ss'],
+        $patient['email'] ?? '',
+        $patient['race'] ?? '',
+        $patient['ethnicity'] ?? '',
+        $patient['language'] ?? '',
+        $patient['status'] ?? '',
     ]);
 
     return $new_pid;
