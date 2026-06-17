@@ -752,6 +752,7 @@ function receive_hl7_dft($hl7)
             'fname' => $patient['fname'],
             'lname' => $patient['lname'],
             'DOB'   => $patient['DOB'],
+            'sex'   => $patient['sex'],
         ];
         $patient_id = match_patient($ptarr);
 
