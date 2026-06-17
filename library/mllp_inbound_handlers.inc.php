@@ -470,35 +470,41 @@ function receive_hl7_siu($hl7)
         $pid_seg = $segments['PID'][0];
         $patient = extract_pid_demographics($pid_seg, $d2);
 
-        // Match patient
-        require_once($GLOBALS['srcdir'] . '/../interface/orders/receive_hl7_results.inc.php');
-        $ptarr = [
-            'ss'    => $patient['ss'],
-            'fname' => $patient['fname'],
-            'lname' => $patient['lname'],
-            'DOB'   => $patient['DOB'],
-        ];
-        $patient_id = match_patient($ptarr);
+        // ── Patient Matching (pubpid-first, then SSN/name/DOB/sex, then pid fallback) ──
+        $patient_id = 0;
 
-        if ($patient_id <= 0) {
-            // Try to match by external PID from PID-2 (pubpid)
-            $ext_pubpid = $pid_seg[2] ?? '';
-            if (!empty($ext_pubpid)) {
-                $pidrow = sqlQuery("SELECT pid FROM patient_data WHERE pubpid = ?", [$ext_pubpid]);
-                if (!empty($pidrow['pid'])) {
-                    $patient_id = (int)$pidrow['pid'];
-                }
+        // Priority 1: Match by pubpid (eCW Account Number from PID-2)
+        if (!empty($patient['pubpid'])) {
+            $pubpid_row = sqlQuery(
+                "SELECT pid FROM patient_data WHERE pubpid = ? LIMIT 1",
+                [$patient['pubpid']]
+            );
+            if (!empty($pubpid_row['pid'])) {
+                $patient_id = (int)$pubpid_row['pid'];
             }
         }
 
-        if ($patient_id <= 0) {
-            // Fallback: try PID-3 as internal pid
-            $ext_pid = $pid_seg[3] ?? '';
-            if (!empty($ext_pid)) {
-                $pidrow = sqlQuery("SELECT pid FROM patient_data WHERE pid = ?", [$ext_pid]);
-                if (!empty($pidrow['pid'])) {
-                    $patient_id = (int)$pidrow['pid'];
-                }
+        // Priority 2: Match by SSN + name + DOB + sex (existing match_patient function)
+        if ($patient_id === 0) {
+            require_once($GLOBALS['srcdir'] . '/../interface/orders/receive_hl7_results.inc.php');
+            $ptarr = [
+                'ss'    => $patient['ss'],
+                'fname' => $patient['fname'],
+                'lname' => $patient['lname'],
+                'DOB'   => $patient['DOB'],
+                'sex'   => $patient['sex'],
+            ];
+            $patient_id = match_patient($ptarr);
+        }
+
+        // Priority 3: Try PID-3 as internal pid (fallback)
+        if ($patient_id <= 0 && !empty($patient['ext_pid'])) {
+            $ext_row = sqlQuery(
+                "SELECT pid FROM patient_data WHERE pid = ? LIMIT 1",
+                [$patient['ext_pid']]
+            );
+            if (!empty($ext_row['pid'])) {
+                $patient_id = (int)$ext_row['pid'];
             }
         }
 
