@@ -197,6 +197,9 @@ while ($running) {
     // Send MLLP-framed ACK
     $ack_framed = "\x0b" . $ack . "\x1c\x0d";
     @fwrite($client, $ack_framed);
+    @fflush($client);
+    // Allow the remote side (e.g. OIE) to read the ACK before closing
+    usleep(100000); // 100ms
     fclose($client);
 
     // Audit log
