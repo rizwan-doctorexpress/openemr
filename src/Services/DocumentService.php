@@ -207,6 +207,8 @@ class DocumentService extends BaseService
                 ,docs.foreign_reference_table
                 ,docs.deleted
                 ,docs.drive_uuid
+                ,docs.partner_id
+                ,docs.case_id
                 ,docs.`date`
                 ,category.category_id
                 ,category.category_name
