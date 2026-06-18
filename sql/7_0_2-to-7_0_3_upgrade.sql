@@ -362,3 +362,7 @@ ALTER TABLE `documents` ADD COLUMN `partner_id` VARCHAR(255) DEFAULT NULL COMMEN
 #IfMissingColumn documents case_id
 ALTER TABLE `documents` ADD COLUMN `case_id` VARCHAR(255) DEFAULT NULL COMMENT 'Echelon case identifier';
 #EndIf
+
+#IfMissingColumn openemr_postcalendar_events case_id
+ALTER TABLE `openemr_postcalendar_events` ADD COLUMN `case_id` VARCHAR(255) DEFAULT NULL COMMENT 'Echelon case identifier for multi-partner isolation';
+#EndIf

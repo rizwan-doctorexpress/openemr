@@ -24,6 +24,7 @@ use OpenEMR\FHIR\R4\FHIRElement\FHIRHumanName;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRId;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRIdentifier;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRInstant;
+use OpenEMR\FHIR\R4\FHIRElement\FHIRExtension;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRMeta;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRParticipationStatus;
 use OpenEMR\FHIR\R4\FHIRResource\FHIRAppointment\FHIRAppointmentParticipant;
@@ -493,6 +494,14 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
             $appt->setComment($dataRecord['pc_hometext']);
         }
 
+        // Emit case_id as FHIR extension
+        if (!empty($dataRecord['case_id'])) {
+            $caseExt = new FHIRExtension();
+            $caseExt->setUrl('urn:echelon:case-id');
+            $caseExt->setValueString($dataRecord['case_id']);
+            $appt->addExtension($caseExt);
+        }
+
         return $appt;
     }
 
@@ -638,6 +647,21 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
             }
         }
 
+        // Extract case_id from FHIR extensions
+        $extensions = $fhirResource->getExtension();
+        if (!empty($extensions)) {
+            foreach ($extensions as $ext) {
+                $extUrl = (string)$ext->getUrl();
+                if ($extUrl === 'urn:echelon:case-id') {
+                    $val = $ext->getValueString();
+                    if (!empty($val)) {
+                        $data['case_id'] = (string)$val;
+                    }
+                    break;
+                }
+            }
+        }
+
         return $data;
     }
 
@@ -685,6 +709,14 @@ class FhirAppointmentService extends FhirServiceBase implements IPatientCompartm
         $eid = $this->appointmentService->insert($pid, $openEmrRecord);
 
         if ($eid) {
+            // Persist case_id if provided
+            if (!empty($openEmrRecord['case_id'])) {
+                sqlStatement(
+                    "UPDATE `openemr_postcalendar_events` SET `case_id` = ? WHERE `pc_eid` = ?",
+                    [$openEmrRecord['case_id'], $eid]
+                );
+            }
+
             $records = $this->appointmentService->getAppointment($eid);
             if (!empty($records)) {
                 // Convert raw OpenEMR record to FHIR Appointment
