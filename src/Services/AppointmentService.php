@@ -214,7 +214,8 @@ class AppointmentService extends BaseService
                                pc_pid,
                                pc_title,
                                pc_hometext,
-                               pc_room
+                               pc_room,
+                               case_id
                             FROM
                                  openemr_postcalendar_events
                        ) pce
