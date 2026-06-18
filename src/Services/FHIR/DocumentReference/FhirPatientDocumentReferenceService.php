@@ -19,6 +19,7 @@ use OpenEMR\FHIR\R4\FHIRElement\FHIRAddress;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRAttachment;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRCodeableConcept;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRContactPoint;
+use OpenEMR\FHIR\R4\FHIRElement\FHIRExtension;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRHumanName;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRId;
 use OpenEMR\FHIR\R4\FHIRElement\FHIRIdentifier;
@@ -158,6 +159,19 @@ class FhirPatientDocumentReferenceService extends FhirServiceBase
             }
         }
 
+        // Extract partner_id and case_id from FHIR extensions
+        if (!empty($rawData['extension']) && is_array($rawData['extension'])) {
+            foreach ($rawData['extension'] as $ext) {
+                $extUrl = $ext['url'] ?? '';
+                $extValue = $ext['valueString'] ?? '';
+                if ($extUrl === 'urn:echelon:partner-id' && !empty($extValue)) {
+                    $data['partner_id'] = (string)$extValue;
+                } elseif ($extUrl === 'urn:echelon:case-id' && !empty($extValue)) {
+                    $data['case_id'] = (string)$extValue;
+                }
+            }
+        }
+
         // Default category: Medical Record (id=3) if none specified
         if (empty($data['category_id'])) {
             $data['category_id'] = 3;
@@ -215,6 +229,26 @@ class FhirPatientDocumentReferenceService extends FhirServiceBase
                 // createDocument returns error message string on failure, empty on success
                 $processingResult->addInternalError('Failed to create document: ' . $result);
                 return $processingResult;
+            }
+
+            // Persist partner_id and case_id if provided
+            if (!empty($openEmrRecord['partner_id']) || !empty($openEmrRecord['case_id'])) {
+                $docId = $doc->get_id();
+                $setClauses = [];
+                $bindValues = [];
+                if (!empty($openEmrRecord['partner_id'])) {
+                    $setClauses[] = "`partner_id` = ?";
+                    $bindValues[] = $openEmrRecord['partner_id'];
+                }
+                if (!empty($openEmrRecord['case_id'])) {
+                    $setClauses[] = "`case_id` = ?";
+                    $bindValues[] = $openEmrRecord['case_id'];
+                }
+                $bindValues[] = $docId;
+                sqlStatement(
+                    "UPDATE `documents` SET " . implode(', ', $setClauses) . " WHERE `id` = ?",
+                    $bindValues
+                );
             }
 
             // If this replaces an existing document, mark the old one as superseded
@@ -589,6 +623,20 @@ class FhirPatientDocumentReferenceService extends FhirServiceBase
             $docReference->setType($type);
         } else {
             $docReference->setType(UtilsService::createNullFlavorUnknownCodeableConcept());
+        }
+
+        // Emit partner_id and case_id as FHIR extensions
+        if (!empty($dataRecord['partner_id'])) {
+            $partnerExt = new FHIRExtension();
+            $partnerExt->setUrl('urn:echelon:partner-id');
+            $partnerExt->setValueString($dataRecord['partner_id']);
+            $docReference->addExtension($partnerExt);
+        }
+        if (!empty($dataRecord['case_id'])) {
+            $caseExt = new FHIRExtension();
+            $caseExt->setUrl('urn:echelon:case-id');
+            $caseExt->setValueString($dataRecord['case_id']);
+            $docReference->addExtension($caseExt);
         }
 
         return $docReference;

@@ -354,3 +354,11 @@ ALTER TABLE `procedure_providers` ADD `api_key_name` varchar(255) NOT NULL DEFAU
 #IfMissingColumn procedure_providers api_key_value
 ALTER TABLE `procedure_providers` ADD `api_key_value` varchar(255) NOT NULL DEFAULT '' COMMENT 'API key secret value' AFTER `api_key_name`;
 #EndIf
+
+#IfMissingColumn documents partner_id
+ALTER TABLE `documents` ADD COLUMN `partner_id` VARCHAR(255) DEFAULT NULL COMMENT 'Echelon partner identifier';
+#EndIf
+
+#IfMissingColumn documents case_id
+ALTER TABLE `documents` ADD COLUMN `case_id` VARCHAR(255) DEFAULT NULL COMMENT 'Echelon case identifier';
+#EndIf

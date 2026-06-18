@@ -1307,6 +1307,8 @@ CREATE TABLE `documents` (
   `deleted` tinyint(1) NOT NULL DEFAULT '0',
   `foreign_reference_id` bigint(20) default NULL,
   `foreign_reference_table` VARCHAR(40) default NULL,
+  `partner_id` VARCHAR(255) DEFAULT NULL COMMENT 'Echelon partner identifier',
+  `case_id` VARCHAR(255) DEFAULT NULL COMMENT 'Echelon case identifier',
   PRIMARY KEY  (`id`),
   UNIQUE KEY `drive_uuid` (`drive_uuid`),
   UNIQUE KEY `uuid` (`uuid`),
