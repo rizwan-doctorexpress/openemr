@@ -1042,6 +1042,47 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
             require_once("$include_root/patient_file/summary/dashboard_header.php");
         endif;
 
+        // HL7 Integration Status Badges
+        // Note: log comments are base64-encoded by EventAuditLogger, so we use FROM_BASE64() to decode before matching
+        $hl7SyncBadges = [];
+        if (!empty($GLOBALS['adt_push_enabled'])) {
+            $adtSent = sqlQuery(
+                "SELECT id FROM log WHERE event = 'adt_patient_push' AND CAST(FROM_BASE64(comments) AS CHAR) LIKE ? LIMIT 1",
+                ['%Patient PID: ' . $pid . '%']
+            );
+            $adtRecv = sqlQuery(
+                "SELECT id FROM log WHERE event = 'mllp_adt_receive' AND CAST(FROM_BASE64(comments) AS CHAR) LIKE ? LIMIT 1",
+                ['%PID: ' . $pid . '%']
+            );
+            if (!empty($adtSent) || !empty($adtRecv)) {
+                $hl7SyncBadges[] = ['type' => 'ADT', 'direction' => !empty($adtSent) ? 'sent' : 'received'];
+            }
+        }
+        if (!empty($GLOBALS['siu_push_enabled'])) {
+            $siuSent = sqlQuery(
+                "SELECT id FROM log WHERE event = 'siu_appt_push' AND CAST(FROM_BASE64(comments) AS CHAR) LIKE ? LIMIT 1",
+                ['%Patient: ' . $pid . '%']
+            );
+            $siuRecv = sqlQuery(
+                "SELECT id FROM log WHERE event = 'mllp_siu_receive' AND CAST(FROM_BASE64(comments) AS CHAR) LIKE ? LIMIT 1",
+                ['%patient=' . $pid . '%']
+            );
+            if (!empty($siuSent) || !empty($siuRecv)) {
+                $hl7SyncBadges[] = ['type' => 'SIU', 'direction' => !empty($siuSent) ? 'sent' : 'received'];
+            }
+        }
+        if (!empty($hl7SyncBadges)) : ?>
+            <div class="mb-2 ml-2">
+                <span class="badge badge-info"><?php echo xlt('eCW Linked'); ?></span>
+                <?php foreach ($hl7SyncBadges as $badge) : ?>
+                    <span class="badge badge-outline-secondary small">
+                        <?php echo text($badge['type']); ?>
+                        <i class="fa fa-<?php echo ($badge['direction'] === 'sent') ? 'arrow-up' : 'arrow-down'; ?> small"></i>
+                    </span>
+                <?php endforeach; ?>
+            </div>
+        <?php endif;
+
         $list_id = "dashboard"; // to indicate nav item is active, count and give correct id
         // Collect the patient menu then build it
         $menuPatient = new PatientMenuRole($twig);
