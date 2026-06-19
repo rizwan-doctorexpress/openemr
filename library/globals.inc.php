@@ -113,6 +113,7 @@ function getDefaultRenderListOptions()
 // xl('Calendar')
 // xl('Security')
 // xl('Notifications')
+// xl('Interfaces')
 // xl('Miscellaneous')
 
 // List of user specific tabs and globals
@@ -522,6 +523,7 @@ $GLOBALS_METADATA = array(
                 'login/layouts/horizontal_band_right_logo.html.twig' => xl("Horizontal Band, Logo on Right"),
                 'login/layouts/horizontal_band_left_logo.html.twig' => xl("Horizontal Band, Logo on Left"),
                 "login/layouts/vertical_band.html.twig" => xl("Vertical Band"),
+                "login/layouts/doctors_express.html.twig" => xl("Doctors Express"),
             ),
             'login/layouts/vertical_band.html.twig',
             xl('Changes the layout of the login page.')
@@ -1704,6 +1706,24 @@ $GLOBALS_METADATA = array(
             xl('Document category name for storage of electronically received lab results.')
         ),
 
+        'generate_doc_thumb' => array(
+            xl('Generate thumbnail'),
+            'bool',
+            '0',
+            xl('Generate thumbnail images'),
+        ),
+        'thumb_doc_max_size' => array(
+            xl('Thumbnail size'),
+            'text',          // data type
+            '100',           // default
+            xl('Maximum size of thumbnail file')
+        ),
+    ),
+
+    // Interfaces Tab
+    //
+    'Interfaces' => array(
+
         'gbl_mdm_category_name' => array(
             xl('MDM Document Category Name'),
             'text',                           // data type
@@ -1849,19 +1869,6 @@ $GLOBALS_METADATA = array(
             'text',                           // data type
             '',                               // default
             xl('Comma-separated list of allowed source IPs (e.g., 172.17.0.1,10.0.0.5). Leave empty to allow all.')
-        ),
-
-        'generate_doc_thumb' => array(
-            xl('Generate thumbnail'),
-            'bool',
-            '0',
-            xl('Generate thumbnail images'),
-        ),
-        'thumb_doc_max_size' => array(
-            xl('Thumbnail size'),
-            'text',          // data type
-            '100',           // default
-            xl('Maximum size of thumbnail file')
         ),
     ),
 
