@@ -111,6 +111,7 @@ function getDefaultRenderListOptions()
 // xl('Locale')
 // xl('Features')
 // xl('Calendar')
+// xl('Interfaces')
 // xl('Security')
 // xl('Notifications')
 // xl('Interfaces')
@@ -1731,6 +1732,36 @@ $GLOBALS_METADATA = array(
             xl('Document category name for storage of electronically received MDM documents.')
         ),
 
+        'generate_doc_thumb' => array(
+            xl('Generate thumbnail'),
+            'bool',
+            '0',
+            xl('Generate thumbnail images'),
+        ),
+        'thumb_doc_max_size' => array(
+            xl('Thumbnail size'),
+            'text',          // data type
+            '100',           // default
+            xl('Maximum size of thumbnail file')
+        ),
+    ),
+
+    // Interfaces Tab (HL7 / Echelon / eCW Integration)
+    //
+    'Interfaces' => array(
+
+        // HL7 Section: MDM — Document Push
+        'hl7_section_mdm' => array(
+            xl('MDM — Document Push'),
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            xl('MDM — Document Push'),
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                return '<h6 class="font-weight-bold text-primary border-bottom pb-1 mt-3 mb-0">'
+                    . xlt('MDM — Document Push') . '</h6>';
+            })
+        ),
+
         'mdm_push_enabled' => array(
             xl('Enable MDM Document Push'),
             'bool',                           // data type
@@ -1743,6 +1774,31 @@ $GLOBALS_METADATA = array(
             'text',                           // data type
             '',                               // default
             xl('The procedure provider ID (ppid) that defines the MDM push endpoint. Configure the endpoint in Procedures > Providers.')
+        ),
+
+        'mdm_push_provider_actions' => array(
+            '',
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            '',
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                $ppid = $GLOBALS['mdm_push_provider_id'] ?? '';
+                $webroot = $GLOBALS['webroot'];
+                $html = '<div class="d-flex align-items-center mt-1 mb-2">';
+                if (!empty($ppid)) {
+                    $html .= '<button type="button" class="btn btn-sm btn-outline-primary hl7-test-conn mr-2" '
+                        . 'data-ppid="' . attr($ppid) . '">'
+                        . xlt('Test Connection') . '</button>';
+                    $html .= '<a href="' . attr($webroot) . '/interface/orders/procedure_provider_edit.php?ppid='
+                        . attr_url($ppid) . '" target="_blank" class="btn btn-sm btn-outline-secondary mr-2">'
+                        . xlt('Edit Provider') . '</a>';
+                } else {
+                    $html .= '<span class="text-muted small">' . xlt('Set a Provider ID above to enable connection testing') . '</span>';
+                }
+                $html .= '<span class="hl7-test-result"></span>';
+                $html .= '</div>';
+                return $html;
+            })
         ),
 
         'mdm_push_category_ids' => array(
@@ -1773,6 +1829,18 @@ $GLOBALS_METADATA = array(
             xl('ID of the HL7 message template for MDM^T10 (document replacement). Leave empty to use the default MDM^T10 template.')
         ),
 
+        // HL7 Section: Progress Notes — ORU Push
+        'hl7_section_pn' => array(
+            xl('Progress Notes — ORU Push'),
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            xl('Progress Notes — ORU Push'),
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                return '<h6 class="font-weight-bold text-primary border-bottom pb-1 mt-3 mb-0">'
+                    . xlt('Progress Notes — ORU Push') . '</h6>';
+            })
+        ),
+
         'pn_push_enabled' => array(
             xl('Enable Progress Notes Push'),
             'bool',                           // data type
@@ -1785,6 +1853,43 @@ $GLOBALS_METADATA = array(
             'text',                           // data type
             '',                               // default
             xl('The procedure provider ID (ppid) for the ORU^R01 progress notes push endpoint. Configure host:port in Procedures > Providers.')
+        ),
+
+        'pn_push_provider_actions' => array(
+            '',
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            '',
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                $ppid = $GLOBALS['pn_push_provider_id'] ?? '';
+                $webroot = $GLOBALS['webroot'];
+                $html = '<div class="d-flex align-items-center mt-1 mb-2">';
+                if (!empty($ppid)) {
+                    $html .= '<button type="button" class="btn btn-sm btn-outline-primary hl7-test-conn mr-2" '
+                        . 'data-ppid="' . attr($ppid) . '">'
+                        . xlt('Test Connection') . '</button>';
+                    $html .= '<a href="' . attr($webroot) . '/interface/orders/procedure_provider_edit.php?ppid='
+                        . attr_url($ppid) . '" target="_blank" class="btn btn-sm btn-outline-secondary mr-2">'
+                        . xlt('Edit Provider') . '</a>';
+                } else {
+                    $html .= '<span class="text-muted small">' . xlt('Set a Provider ID above to enable connection testing') . '</span>';
+                }
+                $html .= '<span class="hl7-test-result"></span>';
+                $html .= '</div>';
+                return $html;
+            })
+        ),
+
+        // HL7 Section: ADT — Patient Push
+        'hl7_section_adt' => array(
+            xl('ADT — Patient Push'),
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            xl('ADT — Patient Push'),
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                return '<h6 class="font-weight-bold text-primary border-bottom pb-1 mt-3 mb-0">'
+                    . xlt('ADT — Patient Push') . '</h6>';
+            })
         ),
 
         'adt_push_enabled' => array(
@@ -1801,6 +1906,43 @@ $GLOBALS_METADATA = array(
             xl('Procedure provider ID (ppid) for the ADT push endpoint (e.g., Mirth eCW ADT channel). Configure host:port in Procedures > Providers.')
         ),
 
+        'adt_push_provider_actions' => array(
+            '',
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            '',
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                $ppid = $GLOBALS['adt_push_provider_id'] ?? '';
+                $webroot = $GLOBALS['webroot'];
+                $html = '<div class="d-flex align-items-center mt-1 mb-2">';
+                if (!empty($ppid)) {
+                    $html .= '<button type="button" class="btn btn-sm btn-outline-primary hl7-test-conn mr-2" '
+                        . 'data-ppid="' . attr($ppid) . '">'
+                        . xlt('Test Connection') . '</button>';
+                    $html .= '<a href="' . attr($webroot) . '/interface/orders/procedure_provider_edit.php?ppid='
+                        . attr_url($ppid) . '" target="_blank" class="btn btn-sm btn-outline-secondary mr-2">'
+                        . xlt('Edit Provider') . '</a>';
+                } else {
+                    $html .= '<span class="text-muted small">' . xlt('Set a Provider ID above to enable connection testing') . '</span>';
+                }
+                $html .= '<span class="hl7-test-result"></span>';
+                $html .= '</div>';
+                return $html;
+            })
+        ),
+
+        // HL7 Section: SIU — Appointment Push
+        'hl7_section_siu' => array(
+            xl('SIU — Appointment Push'),
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            xl('SIU — Appointment Push'),
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                return '<h6 class="font-weight-bold text-primary border-bottom pb-1 mt-3 mb-0">'
+                    . xlt('SIU — Appointment Push') . '</h6>';
+            })
+        ),
+
         'siu_push_enabled' => array(
             xl('Enable SIU Appointment Push'),
             'bool',                           // data type
@@ -1815,6 +1957,43 @@ $GLOBALS_METADATA = array(
             xl('Procedure provider ID (ppid) for the SIU push endpoint (e.g., Mirth eCW SIU channel). Configure host:port in Procedures > Providers.')
         ),
 
+        'siu_push_provider_actions' => array(
+            '',
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            '',
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                $ppid = $GLOBALS['siu_push_provider_id'] ?? '';
+                $webroot = $GLOBALS['webroot'];
+                $html = '<div class="d-flex align-items-center mt-1 mb-2">';
+                if (!empty($ppid)) {
+                    $html .= '<button type="button" class="btn btn-sm btn-outline-primary hl7-test-conn mr-2" '
+                        . 'data-ppid="' . attr($ppid) . '">'
+                        . xlt('Test Connection') . '</button>';
+                    $html .= '<a href="' . attr($webroot) . '/interface/orders/procedure_provider_edit.php?ppid='
+                        . attr_url($ppid) . '" target="_blank" class="btn btn-sm btn-outline-secondary mr-2">'
+                        . xlt('Edit Provider') . '</a>';
+                } else {
+                    $html .= '<span class="text-muted small">' . xlt('Set a Provider ID above to enable connection testing') . '</span>';
+                }
+                $html .= '<span class="hl7-test-result"></span>';
+                $html .= '</div>';
+                return $html;
+            })
+        ),
+
+        // HL7 Section: DFT — Billing Push
+        'hl7_section_dft' => array(
+            xl('DFT — Billing Push'),
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            xl('DFT — Billing Push'),
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                return '<h6 class="font-weight-bold text-primary border-bottom pb-1 mt-3 mb-0">'
+                    . xlt('DFT — Billing Push') . '</h6>';
+            })
+        ),
+
         'dft_push_enabled' => array(
             xl('Enable DFT^P03 Billing/Charges Push'),
             'bool',                           // data type
@@ -1827,6 +2006,43 @@ $GLOBALS_METADATA = array(
             'text',                           // data type
             '',                               // default
             xl('Procedure provider ID (ppid) for the DFT push endpoint (e.g., Mirth eCW DFT/Billing channel). Configure host:port in Procedures > Providers.')
+        ),
+
+        'dft_push_provider_actions' => array(
+            '',
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            '',
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                $ppid = $GLOBALS['dft_push_provider_id'] ?? '';
+                $webroot = $GLOBALS['webroot'];
+                $html = '<div class="d-flex align-items-center mt-1 mb-2">';
+                if (!empty($ppid)) {
+                    $html .= '<button type="button" class="btn btn-sm btn-outline-primary hl7-test-conn mr-2" '
+                        . 'data-ppid="' . attr($ppid) . '">'
+                        . xlt('Test Connection') . '</button>';
+                    $html .= '<a href="' . attr($webroot) . '/interface/orders/procedure_provider_edit.php?ppid='
+                        . attr_url($ppid) . '" target="_blank" class="btn btn-sm btn-outline-secondary mr-2">'
+                        . xlt('Edit Provider') . '</a>';
+                } else {
+                    $html .= '<span class="text-muted small">' . xlt('Set a Provider ID above to enable connection testing') . '</span>';
+                }
+                $html .= '<span class="hl7-test-result"></span>';
+                $html .= '</div>';
+                return $html;
+            })
+        ),
+
+        // HL7 Section: HL7 Message Templates
+        'hl7_section_templates' => array(
+            xl('HL7 Message Templates'),
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            xl('HL7 Message Templates'),
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                return '<h6 class="font-weight-bold text-primary border-bottom pb-1 mt-3 mb-0">'
+                    . xlt('HL7 Message Templates') . '</h6>';
+            })
         ),
 
         'adt_push_template_id' => array(
@@ -1850,6 +2066,18 @@ $GLOBALS_METADATA = array(
             xl('ID of the HL7 message template for DFT^P03 generation. Leave empty to use the default template. Manage templates at Admin > System > HL7 Message Templates.')
         ),
 
+        // HL7 Section: MLLP — Inbound Listener
+        'hl7_section_mllp' => array(
+            xl('MLLP — Inbound Listener'),
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            xl('MLLP — Inbound Listener'),
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                return '<h6 class="font-weight-bold text-primary border-bottom pb-1 mt-3 mb-0">'
+                    . xlt('MLLP — Inbound Listener') . '</h6>';
+            })
+        ),
+
         'mllp_listener_enabled' => array(
             xl('Enable Inbound MLLP Listener'),
             'bool',                           // data type
@@ -1869,6 +2097,48 @@ $GLOBALS_METADATA = array(
             'text',                           // data type
             '',                               // default
             xl('Comma-separated list of allowed source IPs (e.g., 172.17.0.1,10.0.0.5). Leave empty to allow all.')
+        ),
+
+        // HL7 Test Connection JavaScript
+        'hl7_section_js' => array(
+            '',
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            '',
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                $webroot = $GLOBALS['webroot'];
+                $csrf = \OpenEMR\Common\Csrf\CsrfUtils::collectCsrfToken();
+                return '<script>
+$(document).ready(function() {
+    $(document).on("click", ".hl7-test-conn", function() {
+        var btn = $(this);
+        var ppid = btn.data("ppid");
+        var resultSpan = btn.closest("div").find(".hl7-test-result");
+        btn.prop("disabled", true);
+        resultSpan.html("<span class=\"text-muted\"><i class=\"fa fa-spinner fa-spin\"></i> " + ' . json_encode(xl('Testing...')) . ' + "</span>");
+        $.ajax({
+            url: "' . attr_js($webroot) . '/interface/super/hl7_interface_test_ajax.php",
+            method: "POST",
+            data: { csrf_token_form: "' . attr_js($csrf) . '", ppid: ppid },
+            dataType: "json",
+            success: function(resp) {
+                if (resp.success) {
+                    resultSpan.html("<span class=\"text-success\"><i class=\"fa fa-check-circle\"></i> " + resp.message + "</span>");
+                } else {
+                    resultSpan.html("<span class=\"text-danger\"><i class=\"fa fa-times-circle\"></i> " + resp.error + "</span>");
+                }
+            },
+            error: function() {
+                resultSpan.html("<span class=\"text-danger\"><i class=\"fa fa-times-circle\"></i> " + ' . json_encode(xl('Request failed')) . ' + "</span>");
+            },
+            complete: function() {
+                btn.prop("disabled", false);
+            }
+        });
+    });
+});
+</script>';
+            })
         ),
     ),
 
