@@ -424,6 +424,31 @@ function gen_hl7_order($orderid, &$out)
             }
         }
 
+        // Panel components: Query child 'res' entries from procedure_type
+        // and emit as OBX segments with PANEL_COMPONENT identifier.
+        // This allows the receiving system (e.g., OIE/SENAITE channel) to know
+        // which individual analyses to create for a panel order.
+        $ptRes = sqlStatement(
+            "SELECT pt.procedure_code, pt.name " .
+            "FROM procedure_type AS pt " .
+            "WHERE pt.parent = (SELECT procedure_type_id FROM procedure_type " .
+            "  WHERE lab_id = ? AND procedure_code = ? AND procedure_type = 'ord' LIMIT 1) " .
+            "AND pt.procedure_type = 'res' AND pt.activity = 1 " .
+            "ORDER BY pt.seq, pt.procedure_type_id",
+            array($porow['ppid'], $pcrow['procedure_code'])
+        );
+        $setid3 = 0;
+        while ($ptrow = sqlFetchArray($ptRes)) {
+            $out .= "OBX" .
+                $d1 . ++$setid3 .
+                $d1 . "ST" .
+                $d1 . "PANEL_COMPONENT" .
+                $d2 . hl7Text($ptrow['name']) .
+                $d1 .
+                $d1 . hl7Text($ptrow['procedure_code']) .
+                $d0;
+        }
+
         // Order entry questions and answers.
         $qres = sqlStatement(
             "SELECT " .
