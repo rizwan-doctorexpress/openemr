@@ -2033,6 +2033,57 @@ $GLOBALS_METADATA = array(
             })
         ),
 
+        // HL7 Section: ORM — SENAITE LIMS Lab Orders
+        'hl7_section_lims' => array(
+            xl('ORM — SENAITE LIMS Lab Orders'),
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            xl('ORM — SENAITE LIMS Lab Orders'),
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                return '<h6 class="font-weight-bold text-primary border-bottom pb-1 mt-3 mb-0">'
+                    . xlt('ORM — SENAITE LIMS Lab Orders') . '</h6>';
+            })
+        ),
+
+        'lims_push_enabled' => array(
+            xl('Enable SENAITE LIMS Lab Orders Push'),
+            'bool',                           // data type
+            '0',                              // default
+            xl('When enabled, lab orders can be sent as ORM^O01 HL7 messages to the configured SENAITE LIMS MLLP endpoint.')
+        ),
+
+        'lims_push_provider_id' => array(
+            xl('SENAITE LIMS Procedure Provider ID'),
+            'text',                           // data type
+            '',                               // default
+            xl('Procedure provider ID (ppid) for the SENAITE LIMS (NARALabs) provider. Configure host:port in Procedures > Providers.')
+        ),
+
+        'lims_push_provider_actions' => array(
+            '',
+            \OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_HTML_DISPLAY_SECTION,
+            '',
+            '',
+            array(\OpenEMR\Services\Globals\GlobalSetting::DATA_TYPE_OPTION_RENDER_CALLBACK => function ($fldid, $fldarr) {
+                $ppid = $GLOBALS['lims_push_provider_id'] ?? '';
+                $webroot = $GLOBALS['webroot'];
+                $html = '<div class="d-flex align-items-center mt-1 mb-2">';
+                if (!empty($ppid)) {
+                    $html .= '<button type="button" class="btn btn-sm btn-outline-primary hl7-test-conn mr-2" '
+                        . 'data-ppid="' . attr($ppid) . '">'
+                        . xlt('Test Connection') . '</button>';
+                    $html .= '<a href="' . attr($webroot) . '/interface/orders/procedure_provider_edit.php?ppid='
+                        . attr_url($ppid) . '" target="_blank" class="btn btn-sm btn-outline-secondary mr-2">'
+                        . xlt('Edit Provider') . '</a>';
+                } else {
+                    $html .= '<span class="text-muted small">' . xlt('Set a Provider ID above to enable connection testing') . '</span>';
+                }
+                $html .= '<span class="hl7-test-result"></span>';
+                $html .= '</div>';
+                return $html;
+            })
+        ),
+
         // HL7 Section: HL7 Message Templates
         'hl7_section_templates' => array(
             xl('HL7 Message Templates'),
