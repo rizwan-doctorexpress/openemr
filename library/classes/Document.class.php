@@ -1055,6 +1055,17 @@ class Document extends ORDataObject
                 if (!mkdir($filepath, 0700, true)) {
                     return xl('Unable to create patient document subdirectory');
                 }
+                // When running as root (e.g., MLLP listener daemon), the directory
+                // is owned by root and Apache cannot read it. Fix ownership to match
+                // the web server user so documents are accessible via the UI.
+                if (function_exists('posix_getuid') && posix_getuid() === 0) {
+                    $webUser = fileowner($repository);
+                    $webGroup = filegroup($repository);
+                    if ($webUser !== false) {
+                        chown($filepath, $webUser);
+                        chgrp($filepath, $webGroup);
+                    }
+                }
             }
 
             // collect the drive storage filename

@@ -468,7 +468,13 @@ if (($_POST['bn_save'] ?? null) || !empty($_POST['bn_xmit']) || !empty($_POST['b
                         $ed->dispatch($event, DornLabEvent::SEND_ORDER);
                         $alertmsg .= $event->getMessagesAsString('Send Order: ', true);
                     } else {
-                        $alertmsg = send_hl7_order($ppid, $hl7);
+                        // Guard: block SENAITE LIMS orders when the interface is disabled
+                        $limsPpid = $GLOBALS['lims_push_provider_id'] ?? '';
+                        if (!empty($limsPpid) && (string)$ppid === (string)$limsPpid && empty($GLOBALS['lims_push_enabled'])) {
+                            $alertmsg = xl('SENAITE LIMS Lab Orders Push is disabled. Enable it in Administration > Globals > Interfaces to transmit orders.');
+                        } else {
+                            $alertmsg = send_hl7_order($ppid, $hl7);
+                        }
                     }
                 }
             } else {

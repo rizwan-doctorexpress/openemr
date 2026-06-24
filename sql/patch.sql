@@ -693,3 +693,21 @@ INSERT INTO procedure_type (parent, name, lab_id, procedure_code, procedure_type
 (@ord_upep, 'Gamma globulin/Protein total in 24h Urine', @lab_id, '13986-5', 'res', 1, 4);
 
 #EndIf
+
+-- Step 3: Auto-populate lims_push_provider_id global with the SENAITE provider ppid
+#IfNotRow globals gl_name lims_push_provider_id
+INSERT INTO `globals` (gl_name, gl_index, gl_value)
+SELECT 'lims_push_provider_id', 0, ppid FROM procedure_providers WHERE name = 'SENAITE LIMS (NARALabs)' LIMIT 1;
+#EndIf
+
+-- Step 4: Create "SENAITE Diagnostic Reports" document category for lab result PDFs
+-- Note: #IfNotRow2D cannot handle values with spaces, so we use conditional SQL instead
+SET @senaite_cat_exists = (SELECT COUNT(*) FROM categories WHERE name = 'SENAITE Diagnostic Reports' AND parent = 1);
+SET @next_cat_id = IF(@senaite_cat_exists = 0, (SELECT MAX(id) + 1 FROM categories), NULL);
+SET @max_rght = IF(@senaite_cat_exists = 0, (SELECT MAX(rght) FROM categories), NULL);
+UPDATE categories SET rght = rght + 2 WHERE @senaite_cat_exists = 0 AND rght >= @max_rght;
+UPDATE categories SET lft = lft + 2 WHERE @senaite_cat_exists = 0 AND lft > @max_rght;
+INSERT INTO categories (id, name, value, parent, lft, rght, aco_spec, codes)
+SELECT @next_cat_id, 'SENAITE Diagnostic Reports', '', 1, @max_rght, @max_rght + 1, 'patients|docs', ''
+FROM DUAL WHERE @senaite_cat_exists = 0;
+UPDATE categories SET rght = @max_rght + 2 WHERE @senaite_cat_exists = 0 AND id = 1;

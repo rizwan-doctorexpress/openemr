@@ -34,6 +34,14 @@ $ignoreAuth = true;
 $openemrRoot = dirname(__DIR__);
 require_once($openemrRoot . '/interface/globals.php');
 
+// CLI daemon has no web session — set session vars that code downstream expects.
+// Use admin user (id=1) as the service account for MLLP-ingested documents.
+if (empty($_SESSION['authUserID'])) {
+    $_SESSION['authUserID'] = 1;
+    $_SESSION['authUser'] = 'admin';
+    $_SESSION['authProvider'] = 'Default';
+}
+
 use OpenEMR\Common\Logging\EventAuditLogger;
 
 // Load handlers
