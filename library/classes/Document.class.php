@@ -1091,6 +1091,16 @@ class Document extends ORDataObject
             if (file_put_contents($filepath . $filenameUuid, $storedData) === false) {
                 return xl('Failed to create') . " $filepath$filenameUuid";
             }
+            // When running as root (e.g., MLLP listener daemon), fix file
+            // ownership to match the web server user so Apache can read it.
+            if (function_exists('posix_getuid') && posix_getuid() === 0) {
+                $webUser = fileowner($repository);
+                $webGroup = filegroup($repository);
+                if ($webUser !== false) {
+                    chown($filepath . $filenameUuid, $webUser);
+                    chgrp($filepath . $filenameUuid, $webGroup);
+                }
+            }
 
             if ($has_thumbnail) {
                 // Store the thumbnail.
@@ -1111,6 +1121,15 @@ class Document extends ORDataObject
                     ) === false
                 ) {
                     return xl('Failed to create') .  $filepath . $this->get_thumb_name($filenameUuid);
+                }
+                // Fix thumbnail ownership when running as root
+                if (function_exists('posix_getuid') && posix_getuid() === 0) {
+                    $webUser = fileowner($repository);
+                    $webGroup = filegroup($repository);
+                    if ($webUser !== false) {
+                        chown($filepath . $this->get_thumb_name($filenameUuid), $webUser);
+                        chgrp($filepath . $this->get_thumb_name($filenameUuid), $webGroup);
+                    }
                 }
             }
         }
