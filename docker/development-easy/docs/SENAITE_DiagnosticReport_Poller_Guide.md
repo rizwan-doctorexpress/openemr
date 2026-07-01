@@ -27,8 +27,7 @@ The **SENAITE DiagnosticReport Poller** is an OIE (Open Integration Engine v4.5.
 
 **Channel Details:**
 - **Channel Name:** `CH-SENAITE_DiagnosticReport_Poller`
-- **Channel ID (OIE):** `15926a7a-aaa8-4c08-b62d-8647caec25b6`
-- **Channel ID (Source XML):** `ch-senaite-dr-poller-v2`
+- **Channel ID:** `ch-senaite-dr-poller-v2`
 - **Type:** JavaScript Reader (Source Connector)
 - **Destination:** Unused (all work done in source script)
 - **Initial State:** STARTED (auto-starts on OIE boot)
@@ -65,6 +64,23 @@ The **SENAITE DiagnosticReport Poller** is an OIE (Open Integration Engine v4.5.
                                                      | Stores PDF as    |
                                                      | patient document |
                                                      +------------------+
+
+  Stop/Resume Control:
+
+  +----------+   HTTP GET ?action=stop/start/status   +--------------------+
+  |  Caller  | -------------------------------------> | SENAITE_DR_Control |
+  | (curl)   |   port 4080                            | (HTTP Listener)    |
+  +----------+                                        +--------+-----------+
+                                                               |
+                                                      globalMap.put('SENAITE_DR_STOP', ...)
+                                                               |
+                                                      globalMap.get('SENAITE_DR_STOP')
+                                                               |
+                                                      +--------v-----------+
+                                                      | DR Poller checks   |
+                                                      | isPaused() on each |
+                                                      | loop iteration     |
+                                                      +--------------------+
 ```
 
 ### Network Topology (Docker)
@@ -78,6 +94,7 @@ Docker Network: healthcare_setup_default
 |                  |     |                  |     |  express.ky      |
 |  Port 8443 (API) |     |  Port 6661 (MLLP)|     |  Port 443 (HTTPS)|
 |  Port 8080 (Web) |     |  Port 80/443     |     |                  |
+|  Port 4080 (Ctrl)|     |                  |     |                  |
 +------------------+     +------------------+     +------------------+
         |                        ^                         ^
         |   MLLP via             |                         |
@@ -92,12 +109,21 @@ Docker Network: healthcare_setup_default
 
 ## Components
 
-### 1. OIE Channel (Source)
+### 1. OIE Poller Channel (Source)
 - **File:** `CH-SENAITE_DiagnosticReport_Poller.xml`
+- **Channel ID:** `ch-senaite-dr-poller-v2`
 - **Location:** `/Users/apple/Desktop/Archive 4/healthcare_setup/oie/channels/`
 - **Deployed to OIE via REST API**
 
-### 2. MLLP Listener (Destination)
+### 2. OIE Control Channel (Stop / Resume)
+- **File:** `SENAITE_DR_Control.xml`
+- **Channel ID:** `senaite-dr-control-v1`
+- **Location:** `/Users/apple/Desktop/Archive 4/healthcare_setup/oie/channels/`
+- **Type:** HTTP Listener on port `4080`
+- **Purpose:** Accepts HTTP requests to stop/resume polling via `globalMap`
+- **Deployed to OIE via REST API**
+
+### 3. MLLP Listener (Destination)
 - **File:** `library/mllp_listener.php` (inside OpenEMR codebase)
 - **Runs as:** PHP CLI daemon inside the OpenEMR container
 - **Listens on:** Port 6661
@@ -113,14 +139,14 @@ Docker Network: healthcare_setup_default
   docker exec development-easy-openemr-1 pkill -f mllp_listener.php
   ```
 
-### 3. SENAITE LIMS (External)
+### 4. SENAITE LIMS (External)
 - **URL:** `https://lab.doctorsexpress.ky`
 - **FHIR R5 Endpoint:** `https://lab.doctorsexpress.ky/@@FHIR/r5`
 - **Auth:** Basic Authentication (`admin:xT4nFHQqR91yfQgd`)
 
-### 4. Persistent Storage Files (on OIE Docker volume)
+### 5. Persistent Storage Files (on OIE Docker volume)
 - **Watermark file:** `/opt/engine/appdata/senaite_dr_watermark.txt`
-- **Stop flag file:** `/opt/engine/appdata/senaite_dr_stop.txt`
+- **Stop flag file (fallback):** `/opt/engine/appdata/senaite_dr_stop.txt`
 - **Docker volume:** `healthcare_setup_oie_appdata` -> `/opt/engine/appdata`
 
 ---
@@ -135,7 +161,7 @@ The entire channel logic runs inside the **JavaScript Reader source connector**.
 1.  Configuration constants (URLs, credentials, ports, file paths)
 2.  Helper functions:
     - saveWatermark(ts) / loadWatermark()     -- watermark persistence
-    - isPaused()                               -- stop/resume flag check
+    - isPaused()                               -- checks globalMap then file fallback
     - isInterrupted()                          -- thread interrupt check
     - sleepChunked(totalMs)                    -- interruptible sleep
     - httpsGet(url, user, pass)               -- HTTPS GET returning string body
@@ -167,7 +193,8 @@ The entire channel logic runs inside the **JavaScript Reader source connector**.
 | `MLLP_HOST` | `host.docker.internal` | OpenEMR MLLP host (Docker host) |
 | `MLLP_PORT` | `6661` | OpenEMR MLLP listener port |
 | `WATERMARK_FILE` | `/opt/engine/appdata/senaite_dr_watermark.txt` | Watermark persistence file |
-| `STOP_FLAG_FILE` | `/opt/engine/appdata/senaite_dr_stop.txt` | Stop/resume flag file |
+| `STOP_FLAG_FILE` | `/opt/engine/appdata/senaite_dr_stop.txt` | File-based stop flag (fallback) |
+| `SENAITE_DR_STOP` | `globalMap` key | Primary stop flag (set by control channel) |
 
 ---
 
@@ -200,8 +227,9 @@ while (!isInterrupted()) {
     |   |
     |   +-- Load watermark (memory -> file -> 24h default)
     |   +-- FHIR GET DiagnosticReport?_lastUpdated=gt{watermark}
+    |   +-- Filter bundle entries to resourceType=DiagnosticReport only
     |   +-- No results? -> log, sleep, continue
-    |   +-- For each report:
+    |   +-- For each DiagnosticReport:
     |   |   +-- Log report details (ID, status, patient ref)
     |   |   +-- Skip if no patient reference
     |   |   +-- Resolve patient (FHIR Patient/{uuid})
@@ -268,20 +296,22 @@ On each poll, the watermark is loaded in this order:
 After each successful poll (regardless of whether reports were found), the current timestamp is saved:
 
 ```javascript
-var nowIso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'").format(new Date());
+var wmSdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX");
+wmSdf.setTimeZone(TimeZone.getTimeZone('America/Cayman'));
+var nowIso = wmSdf.format(new Date());
 globalChannelMap.put('senaite_dr_lastTs', nowIso);  // in-memory
 saveWatermark(nowIso);                                // file
 ```
 
-**Important:** We always save the current time as the watermark, NOT the `meta.lastUpdated` from the reports. This avoids issues where SENAITE timestamps might be earlier than the default watermark (e.g., timezone differences).
+**Important:** The watermark uses **Cayman timezone** (`America/Cayman`, offset `-05:00`) to match SENAITE's `_lastUpdated` format. SENAITE's FHIR R5 does a **naive string comparison** on the `_lastUpdated` filter — it does NOT normalize timezones. If the watermark used UTC (`Z`) and SENAITE timestamps use `-05:00`, the filter would silently miss or duplicate reports.
 
 ### Watermark File Location
 
 ```
 Container path: /opt/engine/appdata/senaite_dr_watermark.txt
 Docker volume:  healthcare_setup_oie_appdata
-Content:        Single line, ISO 8601 timestamp
-Example:        2026-06-24T08:53:51Z
+Content:        Single line, ISO 8601 timestamp (Cayman timezone)
+Example:        2026-06-24T03:53:51-05:00
 ```
 
 ### Verifying the Watermark
@@ -299,31 +329,111 @@ docker exec oie rm /opt/engine/appdata/senaite_dr_watermark.txt
 
 ## Stop / Resume Mechanism
 
-The channel can be paused and resumed **live** (without restarting OIE) using a file-based flag.
+The channel can be paused and resumed **live** (without restarting OIE) using a dedicated **control channel** that sets a `globalMap` flag via HTTP API.
 
-### How It Works
+### Architecture
 
-A file at `/opt/engine/appdata/senaite_dr_stop.txt` is checked on every loop iteration:
+This follows the same pattern as the eCW SFTP channels (`ECW_SFTP_Control` + `SFTP_eCW_Documents_to_OpenEMR`):
+
+```
+                HTTP (port 4080)                    globalMap (in-memory)
+  Caller  --------------------------->  SENAITE_DR_Control  ---------> globalMap.put('SENAITE_DR_STOP', 'true'/'false')
+  (curl)    ?action=stop/start/status    (HTTP Listener)                         |
+                                                                                 |
+                                                                     globalMap.get('SENAITE_DR_STOP')
+                                                                                 |
+                                                                    CH-SENAITE_DiagnosticReport_Poller
+                                                                       (checks on every loop iteration)
+```
+
+Both channels run inside the same OIE JVM, so `globalMap` is shared in-memory between them.
+
+### How isPaused() Works
+
+The poller's `isPaused()` function checks two sources in order:
 
 ```javascript
 function isPaused() {
-    var f = new java.io.File('/opt/engine/appdata/senaite_dr_stop.txt');
-    if (!f.exists()) return false;
-    var line = readLine(f);
-    if (line.trim() === 'true') return true;
+    // 1. Check globalMap first (set by SENAITE_DR_Control channel via HTTP)
+    var flag = globalMap.get('SENAITE_DR_STOP');
+    if (flag != null && '' + flag === 'true') return true;
+
+    // 2. Fall back to file-based stop flag (for Docker exec scenarios)
+    try {
+        var f = new java.io.File(STOP_FLAG_FILE);
+        if (!f.exists()) return false;
+        var br = new java.io.BufferedReader(new java.io.FileReader(f));
+        var line = '' + br.readLine();
+        br.close();
+        if (line.trim() === 'true') return true;
+    } catch(e) {}
     return false;
 }
 ```
 
-- If the file contains `true` -> channel is PAUSED (logs "PAUSED by SENAITE_DR_STOP flag")
-- If the file contains `false` or doesn't exist -> channel polls normally
+- **Primary:** `globalMap.get('SENAITE_DR_STOP')` — set by the control channel HTTP API
+- **Fallback:** File `/opt/engine/appdata/senaite_dr_stop.txt` — for `docker exec` scenarios
+- If either source returns `true` -> channel is PAUSED (logs "PAUSED by SENAITE_DR_STOP flag")
 - When transitioning from paused to running, it logs "RESUMED - polling again"
-- The flag is also checked mid-poll (inside the report processing loop) for fast response
 
-### Stop Commands
+### Control Channel (SENAITE_DR_Control)
+
+The control channel is a lightweight HTTP Listener that accepts GET requests and sets the `globalMap` flag:
+
+- **Channel:** `SENAITE_DR_Control` (`senaite-dr-control-v1`)
+- **Port:** `4080`
+- **Context path:** `/senaite-dr-control/`
+- **Response content type:** `application/json`
+
+The postprocessor script reads the `action` query parameter and sets `globalMap.put('SENAITE_DR_STOP', ...)` accordingly.
+
+### API Calls (Primary Method)
+
+**IMPORTANT:** URLs require a trailing slash before the query string (OIE returns a 302 redirect without it). Alternatively, use `curl -L` to follow redirects.
+
+#### Check Status
 
 ```bash
-# STOP polling (takes effect within ~60 seconds on next loop check)
+curl http://localhost:4080/senaite-dr-control/?action=status
+```
+
+Response:
+```json
+{"status":"info","senaite_dr_stop":"not set","message":"Polling is ACTIVE"}
+```
+
+#### Stop Polling
+
+```bash
+curl http://localhost:4080/senaite-dr-control/?action=stop
+```
+
+Response:
+```json
+{"status":"stopped","message":"SENAITE DR polling will pause within 2 seconds","senaite_dr_stop":"true"}
+```
+
+The poller will log `PAUSED by SENAITE_DR_STOP flag` on its next loop check (within 2 seconds of the current sleep cycle).
+
+#### Resume Polling
+
+```bash
+curl http://localhost:4080/senaite-dr-control/?action=start
+```
+
+Response:
+```json
+{"status":"started","message":"Stop flag cleared. Polling will resume within 60 seconds.","senaite_dr_stop":"false"}
+```
+
+The poller will log `RESUMED - polling again` and immediately begin the next poll cycle.
+
+### File-Based Fallback
+
+If you don't have HTTP access to the OIE container but do have `docker exec` access:
+
+```bash
+# STOP polling
 docker exec oie sh -c 'echo "true" > /opt/engine/appdata/senaite_dr_stop.txt'
 
 # RESUME polling
@@ -333,45 +443,40 @@ docker exec oie sh -c 'echo "false" > /opt/engine/appdata/senaite_dr_stop.txt'
 docker exec oie cat /opt/engine/appdata/senaite_dr_stop.txt
 ```
 
-### Alternative: Channel Stop/Start via OIE REST API
+### Full Channel Stop/Start via OIE REST API
 
-You can also fully stop/start the channel via the OIE REST API. This works from any machine that can reach the OIE API port (8443):
+For a full stop/start of the channel (not just pausing the poll loop), use the OIE REST API:
 
 ```bash
-# Step 1: Login to OIE API
+# Login
 curl -s -k -c /tmp/oie_cookies.txt \
   -X POST "https://OIE_HOST:8443/api/users/_login" \
   -H "Content-Type: application/x-www-form-urlencoded" \
   -H "X-Requested-With: XMLHttpRequest" \
   -d "username=admin&password=admin"
 
-# Step 2a: STOP the channel
+# STOP the channel entirely
 curl -s -k -b /tmp/oie_cookies.txt \
-  -X POST "https://OIE_HOST:8443/api/channels/15926a7a-aaa8-4c08-b62d-8647caec25b6/_stop" \
+  -X POST "https://OIE_HOST:8443/api/channels/ch-senaite-dr-poller-v2/_stop" \
   -H "X-Requested-With: XMLHttpRequest"
 
-# Step 2b: START the channel
+# START the channel
 curl -s -k -b /tmp/oie_cookies.txt \
-  -X POST "https://OIE_HOST:8443/api/channels/15926a7a-aaa8-4c08-b62d-8647caec25b6/_start" \
-  -H "X-Requested-With: XMLHttpRequest"
-
-# Check channel status
-curl -s -k -b /tmp/oie_cookies.txt \
-  "https://OIE_HOST:8443/api/channels/15926a7a-aaa8-4c08-b62d-8647caec25b6/status" \
+  -X POST "https://OIE_HOST:8443/api/channels/ch-senaite-dr-poller-v2/_start" \
   -H "X-Requested-With: XMLHttpRequest"
 ```
 
-**Note:** Replace `OIE_HOST` with the actual hostname/IP (e.g., `localhost` for local dev, or the server IP for remote).
+### Comparison of Stop Methods
 
-### Difference Between File Flag and API Stop
-
-| Feature | File Flag (`senaite_dr_stop.txt`) | API Stop/Start |
-|---------|----------------------------------|----------------|
-| Channel state | STARTED (but not polling) | STOPPED |
-| Resume time | Within 60 seconds | Immediate on start |
-| Watermark | Preserved | Preserved (on persistent volume) |
-| Requires | Docker exec / shared volume | OIE API access (port 8443) |
-| OIE restart | Flag survives (on volume) | Channel auto-starts (`initialState=STARTED`) |
+| Feature | Control Channel API (port 4080) | File Flag (`senaite_dr_stop.txt`) | OIE REST API (port 8443) |
+|---------|--------------------------------|----------------------------------|--------------------------|
+| Channel state | STARTED (paused) | STARTED (paused) | STOPPED |
+| Pause response | Within 2 seconds | Within 60 seconds | Immediate |
+| Resume response | Within 60 seconds | Within 60 seconds | Immediate on start |
+| Watermark | Preserved | Preserved | Preserved (on volume) |
+| Survives OIE restart | No (globalMap cleared) | Yes (on volume) | Auto-starts (`initialState=STARTED`) |
+| Requires | HTTP access to port 4080 | `docker exec` access | OIE API access (port 8443) |
+| Auth required | None | Docker access | OIE admin login |
 
 ---
 
@@ -383,12 +488,13 @@ curl -s -k -b /tmp/oie_cookies.txt \
 GET https://lab.doctorsexpress.ky/@@FHIR/r5/DiagnosticReport
     ?_lastUpdated=gt{watermark_timestamp}
     &_summary=true
-    &_include=Observation:result
 
 Headers:
   Authorization: Basic {base64(admin:xT4nFHQqR91yfQgd)}
   Accept: application/fhir+json
 ```
+
+**Note:** The `_include=Observation:result` parameter is intentionally **not** used. Including it would cause SENAITE to return all referenced Observation resources alongside DiagnosticReports, inflating `bundle.entry` count (e.g., 3 reports + 12 observations = 15 entries). The poller only needs DiagnosticReport resources. As a safety net, the script also filters `bundle.entry` by `resource.resourceType === 'DiagnosticReport'` before processing.
 
 **Response:** FHIR Bundle containing DiagnosticReport resources.
 
@@ -396,7 +502,7 @@ Each DiagnosticReport has:
 - `id` - SENAITE internal ID
 - `status` - `registered`, `preliminary`, `final`, etc.
 - `subject.reference` - `Patient/{uuid}` (may be missing for unassigned reports)
-- `meta.lastUpdated` - last modification timestamp
+- `meta.lastUpdated` - last modification timestamp (Cayman timezone, `-05:00`)
 - `presentedForm[]` - PDF attachments (inline base64 or download URL)
 
 ### 2. Fetch Full DiagnosticReport (for PDF)
@@ -587,8 +693,8 @@ if (empty($_SESSION['authUserID'])) {
 
 | File | Content | Purpose |
 |------|---------|---------|
-| `senaite_dr_watermark.txt` | ISO 8601 timestamp (e.g., `2026-06-24T08:53:51Z`) | Last poll timestamp for incremental fetching |
-| `senaite_dr_stop.txt` | `true` or `false` | Live pause/resume control flag |
+| `senaite_dr_watermark.txt` | ISO 8601 timestamp in Cayman TZ (e.g., `2026-06-24T03:53:51-05:00`) | Last poll timestamp for incremental fetching |
+| `senaite_dr_stop.txt` | `true` or `false` | File-based pause/resume fallback (primary method uses `globalMap` via control channel) |
 
 These files survive OIE container restarts because they are on a Docker named volume.
 
@@ -606,9 +712,9 @@ These files survive OIE container restarts because they are on a Docker named vo
 
 ### Initial Deployment
 
-#### Step 1: Import the Channel to OIE
+#### Step 1: Import Both Channels to OIE
 
-The channel must be deployed via the OIE REST API. A Python script is used to inject the source script into the OIE channel XML template.
+Both the poller channel and the control channel must be deployed via the OIE REST API. The SSLCtxBuilder fix must be applied to the poller before import.
 
 ```bash
 # 1. Login to OIE API
@@ -618,34 +724,32 @@ curl -s -k -c /tmp/oie_cookies.txt \
   -H "X-Requested-With: XMLHttpRequest" \
   -d "username=admin&password=admin"
 
-# 2. Fetch the current channel (if it exists) as a base template
-curl -s -k -b /tmp/oie_cookies.txt \
-  "https://localhost:8443/api/channels/15926a7a-aaa8-4c08-b62d-8647caec25b6" \
-  -H "X-Requested-With: XMLHttpRequest" \
-  -o /tmp/channel_from_oie.xml
-
-# 3. Run Python to inject the script
+# 2. Apply the SSLCtxBuilder fix to the poller XML
 python3 << 'PYEOF'
 import xml.etree.ElementTree as ET
 
-src = ET.parse("CH-SENAITE_DiagnosticReport_Poller.xml")
-script_text = src.getroot().find('.//sourceConnector/properties/script').text
-script_text = script_text.replace('SSLCtxBuilder.create()', 'new SSLCtxBuilder()')
-
-oie = ET.parse("/tmp/channel_from_oie.xml")
-oie.getroot().find('.//sourceConnector/properties/script').text = script_text
-oie.write("/tmp/channel_full_senaite.xml", xml_declaration=True, encoding='UTF-8')
+tree = ET.parse("CH-SENAITE_DiagnosticReport_Poller.xml")
+script = tree.getroot().find('.//sourceConnector/properties/script')
+script.text = script.text.replace('SSLCtxBuilder.create()', 'new SSLCtxBuilder()')
+tree.write("/tmp/ch_senaite_dr_poller_fixed.xml", xml_declaration=True, encoding='UTF-8')
 PYEOF
 
-# 4. PUT the channel to OIE
+# 3. Import the poller channel
 #    CRITICAL: Use --data-binary, NOT -d (which strips newlines!)
 curl -s -k -b /tmp/oie_cookies.txt \
-  -X PUT "https://localhost:8443/api/channels/15926a7a-aaa8-4c08-b62d-8647caec25b6" \
+  -X POST "https://localhost:8443/api/channels" \
   -H "Content-Type: application/xml" \
   -H "X-Requested-With: XMLHttpRequest" \
-  --data-binary @/tmp/channel_full_senaite.xml
+  --data-binary @/tmp/ch_senaite_dr_poller_fixed.xml
 
-# 5. Restart OIE to deploy the channel
+# 4. Import the control channel
+curl -s -k -b /tmp/oie_cookies.txt \
+  -X POST "https://localhost:8443/api/channels" \
+  -H "Content-Type: application/xml" \
+  -H "X-Requested-With: XMLHttpRequest" \
+  --data-binary @SENAITE_DR_Control.xml
+
+# 5. Restart OIE to deploy both channels
 docker restart oie
 ```
 
@@ -661,6 +765,9 @@ docker exec -d development-easy-openemr-1 \
 ```bash
 # Check OIE logs for polling activity
 docker logs oie --tail 30 2>&1 | grep "SENAITE-DR"
+
+# Check control channel is responding
+curl http://localhost:4080/senaite-dr-control/?action=status
 
 # Check watermark file
 docker exec oie cat /opt/engine/appdata/senaite_dr_watermark.txt
@@ -695,10 +802,8 @@ script_text = script_text.replace('SSLCtxBuilder.create()', 'new SSLCtxBuilder()
 ### Checking Channel Status
 
 ```bash
-# Via OIE API
-curl -s -k -b /tmp/oie_cookies.txt \
-  "https://OIE_HOST:8443/api/channels/15926a7a-aaa8-4c08-b62d-8647caec25b6/status" \
-  -H "X-Requested-With: XMLHttpRequest"
+# Via control channel (quickest, no auth needed)
+curl http://localhost:4080/senaite-dr-control/?action=status
 
 # Via Docker logs (look for latest POLL #)
 docker logs oie --tail 50 2>&1 | grep "SENAITE-DR"
@@ -713,37 +818,39 @@ After each poll that finds reports, a summary is logged:
 
 ```
 [SENAITE-DR] ======================== POLL #1 SUMMARY ========================
-[SENAITE-DR]  Total DiagnosticReports from SENAITE : 35
+[SENAITE-DR]  Total DiagnosticReports from SENAITE : 3
 [SENAITE-DR]  ---
-[SENAITE-DR]  Sent to OpenEMR (ACK=AA)            : 3
+[SENAITE-DR]  Sent to OpenEMR (ACK=AA)            : 2
 [SENAITE-DR]  Sent to OpenEMR (no ACK/unknown)    : 0
 [SENAITE-DR]  Rejected by OpenEMR (ACK=AE/AR)     : 0
 [SENAITE-DR]  ---
-[SENAITE-DR]  Skipped - no patient reference       : 32
+[SENAITE-DR]  Skipped - no patient reference       : 1
 [SENAITE-DR]  Skipped - patient resolve failed     : 0
 [SENAITE-DR]  Skipped - report fetch failed        : 0
 [SENAITE-DR]  Skipped - no PDF attachment          : 0
 [SENAITE-DR]  ---
-[SENAITE-DR]  Total processed                     : 3
-[SENAITE-DR]  Total skipped                       : 32
+[SENAITE-DR]  Total processed                     : 2
+[SENAITE-DR]  Total skipped                       : 1
 [SENAITE-DR]  ---
 [SENAITE-DR]  Patients with reports sent:
 [SENAITE-DR]    1. P000019 (Adrees, Ahmed)
 [SENAITE-DR]    2. P000020 (Hameed, Rizwan)
-[SENAITE-DR]  Watermark timestamp                 : 2026-06-24T08:53:51Z
+[SENAITE-DR]  Watermark timestamp                 : 2026-06-24T03:53:51-05:00
 [SENAITE-DR] ================================================================
 ```
 
 ### Per-Report Log Details
 
-For each DiagnosticReport processed:
+Only reports that **will be processed** are logged in detail. Reports without a patient reference are skipped silently (only counted in the summary as `Skipped - no patient reference`).
+
+For each DiagnosticReport with a patient:
 
 ```
-[SENAITE-DR]   REPORT 1/35
+[SENAITE-DR]   REPORT 1/3
 [SENAITE-DR]   SENAITE ID : DR-001234
 [SENAITE-DR]   Status     : final
 [SENAITE-DR]   Patient Ref: Patient/abc-def-123
-[SENAITE-DR]   Updated    : 2026-06-23T05:14:00Z
+[SENAITE-DR]   Updated    : 2026-06-23T05:14:00-05:00
 [SENAITE-DR]   Patient    : Adrees, Ahmed (PID=P000019)
 [SENAITE-DR]   PDF        : 49 KB (67924 base64 chars, source: download)
 [SENAITE-DR]   MDM^T02    : ctrl=SENAITE_DR_20260623170016_4821 | doc=DR_DR-001234 | HL7 size=68432 bytes
@@ -836,6 +943,67 @@ if (empty($_SESSION['authUserID'])) {
 
 **Fix:** Just wait 60-70 seconds for OIE to restart. The channel auto-deploys on startup since `initialState=STARTED`.
 
+### Document received but shows "not present at expected location" in OpenEMR
+
+**Cause:** MLLP listener created the patient document directory as `root:root` with `0700` permissions. Apache can't read it.
+
+**Fix (immediate):**
+```bash
+# Fix ownership for specific patient directory (e.g., patient 34)
+docker exec development-easy-openemr-1 chown -R apache:apache \
+  /var/www/localhost/htdocs/openemr/sites/default/documents/34/
+
+# Fix all root-owned patient directories at once
+docker exec development-easy-openemr-1 sh -c \
+  'find /var/www/localhost/htdocs/openemr/sites/default/documents/ -user root -type d -exec chown apache:apache {} \;'
+```
+
+**Fix (permanent):** The `Document.class.php` fix auto-corrects ownership when running as root. Ensure the latest code is deployed and restart the MLLP listener.
+
+### New report published but poller says "No new DiagnosticReports found"
+
+**Cause:** Timezone mismatch between watermark and SENAITE timestamps. SENAITE does naive string comparison on `_lastUpdated`.
+
+**Fix:** Ensure watermark uses Cayman timezone (`-05:00`), not UTC (`Z`). Delete the watermark file to reset:
+```bash
+docker exec oie rm /opt/engine/appdata/senaite_dr_watermark.txt
+```
+
+### Control channel returns empty response or 302
+
+**Cause:** OIE redirects URLs without a trailing slash. `/senaite-dr-control?action=stop` redirects to `/senaite-dr-control/?action=stop`.
+
+**Fix:** Always include the trailing slash before the query string, or use `curl -L` to follow redirects:
+```bash
+# With trailing slash (recommended)
+curl http://localhost:4080/senaite-dr-control/?action=stop
+
+# Or follow redirects
+curl -L http://localhost:4080/senaite-dr-control?action=stop
+```
+
+### Control channel shows STARTED but port 4080 not responding
+
+**Cause:** The channel XML was corrupted during import (204 No Content on GET). This happens when the channel entry exists in OIE's registry but the XML content is empty.
+
+**Fix:** Delete and re-import:
+```bash
+# Delete the corrupted channel
+curl -s -k -b /tmp/oie_cookies.txt \
+  -X DELETE "https://localhost:8443/api/channels/senaite-dr-control-v1" \
+  -H "X-Requested-With: XMLHttpRequest"
+
+# Re-import with --data-binary
+curl -s -k -b /tmp/oie_cookies.txt \
+  -X POST "https://localhost:8443/api/channels" \
+  -H "Content-Type: application/xml" \
+  -H "X-Requested-With: XMLHttpRequest" \
+  --data-binary @SENAITE_DR_Control.xml
+
+# Restart OIE
+docker restart oie
+```
+
 ### Channel stops polling after a while
 
 **Cause:** Thread interrupted or OIE scheduler issue.
@@ -875,15 +1043,33 @@ docker restart oie
 
 - **Issue:** `configurationMap.get()` in OIE JavaScript returns values from deploy-time cache, not live values
 - **Impact:** Cannot use configurationMap for live stop/resume without redeploying
-- **Fix:** Use file-based flag instead (`senaite_dr_stop.txt` on persistent volume)
+- **Fix:** Use `globalMap` instead, set by a dedicated control channel (`SENAITE_DR_Control`) that runs inside the same OIE JVM
 
 ### 6. globalMap Has No REST API Endpoint
 
-- **Issue:** `globalMap` is in-memory only and has no API endpoint (404 on `/api/server/globalMap`)
-- **Impact:** Cannot set/read globalMap values via the REST API
-- **Fix:** Not used for stop/resume; file-based approach used instead
+- **Issue:** `globalMap` is in-memory only and has no external REST API endpoint (404 on `/api/server/globalMap`)
+- **Impact:** Cannot set/read `globalMap` values directly from outside OIE
+- **Fix:** Use a control channel (`SENAITE_DR_Control`) as an HTTP listener on port 4080 that sets `globalMap` from inside the JVM. External callers hit `http://localhost:4080/senaite-dr-control/?action=stop|start|status`. File-based flag retained as a fallback for `docker exec` scenarios
 
-### 7. MLLP Listener Not Auto-Started
+### 7. Timezone Mismatch with SENAITE `_lastUpdated` Filter
+
+- **Issue:** SENAITE FHIR R5 timestamps use Cayman timezone (`-05:00`), but the watermark originally used UTC (`Z`). SENAITE's `_lastUpdated=gt{value}` filter does a naive string comparison — it does NOT normalize timezones before comparing.
+- **Impact:** Reports were missed or re-fetched because `05:55:03-05:00` string-compares differently than `10:55:03Z` even though they represent the same moment.
+- **Fix:** Changed watermark format to use `America/Cayman` timezone so both sides use the same `-05:00` offset format.
+
+### 8. `_include=Observation:result` Inflating Report Counts
+
+- **Issue:** The FHIR search URL included `_include=Observation:result`, which caused SENAITE to return all referenced Observation resources alongside DiagnosticReports in the bundle.
+- **Impact:** `bundle.entry.length` showed 15 entries when only 3 were DiagnosticReports (the rest were Observations). The Observations were counted as "skipped - no patient reference" since they lack `subject.reference`.
+- **Fix:** Removed `_include=Observation:result` from the search URL (the poller never uses Observation data). Also added a `resourceType === 'DiagnosticReport'` filter as a safety net.
+
+### 9. Document Directory Ownership When MLLP Creates Dirs as Root
+
+- **Issue:** The MLLP listener runs as `root` inside the Docker container. When `Document::createDocument` creates a new patient document directory via `mkdir()`, it's owned by `root:root` with `0700` permissions. Apache (running as user `apache`) can't read the directory.
+- **Impact:** Documents are stored on disk and the database record exists, but OpenEMR shows "The requested document is not present at the expected location" when trying to view them.
+- **Fix:** Added ownership correction in `Document.class.php` — after `mkdir()`, if running as root, the directory ownership is set to match the web server user (determined from the parent `documents/` directory).
+
+### 10. MLLP Listener Not Auto-Started
 
 - **Issue:** The PHP MLLP listener daemon must be manually started after every OpenEMR container restart
 - **Impact:** Documents sent by the poller get `MLLP result=DOWN` until listener is started
@@ -898,12 +1084,15 @@ For devops (Umer) to set up on the production/dev server:
 
 1. **Docker Compose:**
    - Ensure OIE container has volume mount: `oie_appdata:/opt/engine/appdata`
+   - Ensure port `4080` is exposed on the OIE container (for the control channel)
    - Ensure OpenEMR container exposes port 6661 for MLLP
    - Ensure OIE can reach `lab.doctorsexpress.ky` on port 443
 
 2. **Channel Deployment:**
-   - Import the channel XML via OIE API using `--data-binary`
-   - Verify channel UUID matches `15926a7a-aaa8-4c08-b62d-8647caec25b6`
+   - Import BOTH channel XMLs via OIE API using `--data-binary`:
+     - `CH-SENAITE_DiagnosticReport_Poller.xml` (with SSLCtxBuilder fix applied)
+     - `SENAITE_DR_Control.xml`
+   - Verify channel IDs: `ch-senaite-dr-poller-v2` and `senaite-dr-control-v1`
    - Restart OIE to deploy
 
 3. **MLLP Listener:**
@@ -911,11 +1100,14 @@ For devops (Umer) to set up on the production/dev server:
    - Add to container entrypoint for auto-start on restart
 
 4. **OpenEMR Database:**
-   - Ensure `SENAITE Diagnostic Reports` document category exists in `categories` table
-   - Run the migration/patch SQL if not already applied
+   - Navigate to `https://<openemr-host>/sql_patch.php` to apply the database migration
+   - This creates: SENAITE procedure provider, all procedure types, `SENAITE Diagnostic Reports` document category, and `lims_push_provider_id` global
+   - The patch is idempotent (safe to run multiple times)
 
 5. **Verification:**
    - Check OIE logs for `[SENAITE-DR] POLL #1` messages
+   - Check control channel is responding: `curl http://OIE_HOST:4080/senaite-dr-control/?action=status`
+   - Test stop/resume: `curl http://OIE_HOST:4080/senaite-dr-control/?action=stop` then `?action=start`
    - Check watermark file is being written
    - Submit a test lab report in SENAITE and verify it appears in OpenEMR
 
@@ -923,8 +1115,10 @@ For devops (Umer) to set up on the production/dev server:
    - Monitor OIE logs for `SENAITE-DR` entries
    - Watch for `ACK=AE` or `DOWN` patterns indicating delivery failures
    - Check watermark timestamp is advancing (not stuck)
+   - Check polling status: `curl http://OIE_HOST:4080/senaite-dr-control/?action=status`
 
 ---
 
 *Last Updated: 2026-06-24*
-*Channel Version: v2 (ch-senaite-dr-poller-v2)*
+*Poller Channel Version: v2 (ch-senaite-dr-poller-v2)*
+*Control Channel Version: v1 (senaite-dr-control-v1)*
