@@ -495,6 +495,100 @@ function gen_hl7_order($orderid, &$out)
 }
 
 /**
+ * Generate a cancel HL7 ORM^O01 message for a previously transmitted order.
+ * Produces a minimal message with ORC-1 = "CA" (Cancel) so the receiving
+ * system (OIE channel) can issue a FHIR $revoke to SENAITE.
+ *
+ * @param  integer $orderid  Procedure order ID.
+ * @param  string  &$out     Container for target HL7 text.
+ * @return string            Error text, or empty if no errors.
+ */
+function gen_hl7_cancel_order($orderid, &$out)
+{
+    $d0 = "\r";
+    $d1 = '|';
+    $d2 = '^';
+
+    $today = time();
+    $out = '';
+
+    $porow = sqlQuery(
+        "SELECT " .
+        "po.date_ordered, po.date_transmitted, po.order_status, " .
+        "pp.*, " .
+        "pd.pid, pd.fname, pd.lname, pd.mname, pd.DOB, pd.sex, " .
+        "f.encounter, u.fname AS docfname, u.lname AS doclname, u.npi AS docnpi " .
+        "FROM procedure_order AS po, procedure_providers AS pp, " .
+        "forms AS f, patient_data AS pd, users AS u " .
+        "WHERE " .
+        "po.procedure_order_id = ? AND " .
+        "pp.ppid = po.lab_id AND " .
+        "f.formdir = 'procedure_order' AND " .
+        "f.form_id = po.procedure_order_id AND " .
+        "pd.pid = f.pid AND " .
+        "u.id = po.provider_id",
+        array($orderid)
+    );
+    if (empty($porow)) {
+        return "Procedure order or related data is missing for order ID '$orderid'";
+    }
+
+    if (empty($porow['date_transmitted'])) {
+        return xl('Cannot cancel an order that has not been transmitted');
+    }
+
+    if ($porow['order_status'] === 'canceled') {
+        return xl('This order has already been canceled');
+    }
+
+    // MSH segment
+    $out .= "MSH" .
+        $d1 . "$d2~\\&" .
+        $d1 . $porow['send_app_id'] .
+        $d1 . $porow['send_fac_id'] .
+        $d1 . $porow['recv_app_id'] .
+        $d1 . $porow['recv_fac_id'] .
+        $d1 . date('YmdHis', $today) .
+        $d1 .
+        $d1 . 'ORM' . $d2 . 'O01' .
+        $d1 . str_pad((string)$orderid, 4, "0", STR_PAD_LEFT) .
+        $d1 . $porow['DorP'] .
+        $d1 . '2.3' .
+        $d0;
+
+    // PID segment (minimal patient identification)
+    $out .= "PID" .
+        $d1 . "1" .
+        $d1 . $porow['pid'] .
+        $d1 . $porow['pid'] .
+        $d1 .
+        $d1 . hl7Text($porow['lname']) .
+            $d2 . hl7Text($porow['fname']);
+    if ($porow['mname']) {
+        $out .= $d2 . hl7Text($porow['mname']);
+    }
+    $out .=
+        $d1 .
+        $d1 . hl7Date($porow['DOB']) .
+        $d1 . hl7Sex($porow['sex']) .
+        $d0;
+
+    // ORC segment: ORC-1 = "CA" (Cancel)
+    $out .= "ORC" .
+        $d1 . "CA" .
+        $d1 . str_pad((string)$orderid, 4, "0", STR_PAD_LEFT) .
+        str_repeat($d1, 6) .
+        $d1 . date('YmdHis') .
+        $d1 . $d1 .
+        $d1 . hl7Text($porow['docnpi']) .
+            $d2 . hl7Text($porow['doclname']) .
+            $d2 . hl7Text($porow['docfname']) .
+        $d0;
+
+    return '';
+}
+
+/**
  * Transmit HL7 for the specified lab.
  *
  * @param  integer $ppid  Procedure provider ID.

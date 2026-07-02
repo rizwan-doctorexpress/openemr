@@ -536,6 +536,46 @@ if (($_POST['bn_save'] ?? null) || !empty($_POST['bn_xmit']) || !empty($_POST['b
     }
 }
 
+// Handle Cancel Lab Order button
+if (!empty($_POST['bn_cancel_lab_order'])) {
+    if (!CsrfUtils::verifyCsrfToken($_POST["csrf_token_form"])) {
+        CsrfUtils::csrfNotVerified();
+    }
+
+    // Query the order details directly since the save handler did not run
+    $cancel_order = sqlQuery("SELECT * FROM procedure_order WHERE procedure_order_id = ?", array($formid));
+    $cancel_ppid = (int)($cancel_order['lab_id'] ?? 0);
+
+    require_once(__DIR__ . "/../../orders/gen_hl7_order.inc.php");
+    $cancel_hl7 = '';
+    $cancel_err = gen_hl7_cancel_order($formid, $cancel_hl7);
+
+    if (empty($cancel_err)) {
+        $cancel_err = send_hl7_order($cancel_ppid, $cancel_hl7);
+    }
+
+    if (empty($cancel_err)) {
+        sqlStatement("UPDATE procedure_order SET order_status = 'canceled' WHERE procedure_order_id = ?", array($formid));
+
+        $cancel_lab_name = get_lab_name($cancel_ppid);
+        $cancel_log_file = $GLOBALS["OE_SITE_DIR"] . "/documents/labs/" .
+            check_file_dir_name(preg_replace('/[^A-Za-z0-9_.-]/', '_', $cancel_lab_name)) .
+            "/logs/" . check_file_dir_name($formid) . "_order_log.log";
+        $cancel_log_entry = '';
+        if (file_exists($cancel_log_file)) {
+            $cancel_log_entry = file_get_contents($cancel_log_file);
+        }
+        $cancel_log_entry .= "\n" . date('Y-m-d H:i') . " " . xlt("Order Canceled") .
+            " - " . xlt("Cancel HL7 sent successfully") . "\n" . $cancel_hl7 . "\n";
+        file_put_contents($cancel_log_file, $cancel_log_entry);
+
+        header('Location:' . $rootdir . '/patient_file/encounter/view_form.php?formname=procedure_order&id=' . attr($formid));
+        exit;
+    } else {
+        $order_data = xlt('Cancel failed') . ': ' . text($cancel_err);
+    }
+}
+
 if (!empty($formid)) {
     $row = sqlQuery("SELECT * FROM procedure_order WHERE procedure_order_id = ?", array($formid));
 }
@@ -1632,6 +1672,22 @@ $reasonCodeStatii[ReasonStatusCodes::NONE]['description'] = xl("Select a status 
                                         title='<?php echo xla('Click to transmit the order. Order will be saved prior to sending.'); ?>'
                                         onclick='top.restoreSession();transmitting = true;'><?php echo xlt('Transmit Order'); ?>
                                     </button>
+                                    <?php
+                                    // Cancel Lab Order button: only for transmitted SENAITE orders not already canceled
+                                    $limsPushPpid = $GLOBALS['lims_push_provider_id'] ?? '';
+                                    if (
+                                        !empty($row['date_transmitted']) &&
+                                        ($row['order_status'] ?? '') !== 'canceled' &&
+                                        !empty($limsPushPpid) &&
+                                        (string)($row['lab_id'] ?? '') === (string)$limsPushPpid
+                                    ) { ?>
+                                    <button type="submit" class="btn btn-danger"
+                                        name='bn_cancel_lab_order' value="cancel_lab"
+                                        title='<?php echo xla('Cancel this lab order in SENAITE LIMS'); ?>'
+                                        onclick='if (!confirm(<?php echo xlj("Are you sure you want to cancel this lab order? This will revoke the order in SENAITE LIMS."); ?>)) return false; top.restoreSession(); transmitting = false;'>
+                                        <i class="fa fa-ban"></i> <?php echo xlt('Cancel Lab Order'); ?>
+                                    </button>
+                                    <?php } ?>
                                     <button type="button" class="btn btn-secondary btn-cancel"
                                         onclick="top.restoreSession();location='<?php echo $GLOBALS['form_exit_url']; ?>'"><?php echo xlt('Cancel/Exit'); ?>
                                     </button>
