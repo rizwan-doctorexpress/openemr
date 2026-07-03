@@ -11,23 +11,28 @@
 7. [Stop / Resume Mechanism](#stop--resume-mechanism)
 8. [FHIR R5 Endpoints & API Calls](#fhir-r5-endpoints--api-calls)
 9. [PDF Extraction](#pdf-extraction)
-10. [MDM^T02 HL7 Message Construction](#mdmt02-hl7-message-construction)
-11. [MLLP Delivery to OpenEMR](#mllp-delivery-to-openemr)
-12. [Docker Volumes & Persistent Storage](#docker-volumes--persistent-storage)
-13. [Deployment Guide](#deployment-guide)
-14. [Operations Guide](#operations-guide)
-15. [Troubleshooting](#troubleshooting)
-16. [Known Issues & Fixes Applied](#known-issues--fixes-applied)
+10. [ORU^R01 Structured Results](#orur01-structured-results)
+11. [MDM^T02 HL7 Message Construction](#mdmt02-hl7-message-construction)
+12. [MLLP Delivery to OpenEMR](#mllp-delivery-to-openemr)
+13. [OpenEMR Result Processing](#openemr-result-processing)
+14. [Docker Volumes & Persistent Storage](#docker-volumes--persistent-storage)
+15. [Deployment Guide](#deployment-guide)
+16. [Operations Guide](#operations-guide)
+17. [Troubleshooting](#troubleshooting)
+18. [Known Issues & Fixes Applied](#known-issues--fixes-applied)
 
 ---
 
 ## Overview
 
-The **SENAITE DiagnosticReport Poller** is an OIE (Open Integration Engine v4.5.2) channel that automatically retrieves finalized lab diagnostic reports from SENAITE LIMS, converts them into HL7 MDM^T02 messages with embedded PDF attachments, and delivers them to OpenEMR via MLLP protocol.
+The **SENAITE DiagnosticReport Poller** is an OIE (Open Integration Engine v4.5.2) channel that automatically retrieves finalized lab diagnostic reports from SENAITE LIMS, converts them into HL7 messages, and delivers them to OpenEMR via MLLP protocol. It produces two message types per report:
+
+- **ORU^R01** -- Structured lab results (individual test values, units, reference ranges, abnormal flags) stored as discrete data in `procedure_report` / `procedure_result` tables
+- **MDM^T02** -- PDF document attachment stored under the patient's document chart
 
 **Channel Details:**
 - **Channel Name:** `CH-SENAITE_DiagnosticReport_Poller`
-- **Channel ID:** `ch-senaite-dr-poller-v2`
+- **Channel ID:** `ch-senaite-dr-poller-v3`
 - **Type:** JavaScript Reader (Source Connector)
 - **Destination:** Unused (all work done in source script)
 - **Initial State:** STARTED (auto-starts on OIE boot)
@@ -36,10 +41,13 @@ The **SENAITE DiagnosticReport Poller** is an OIE (Open Integration Engine v4.5.
 1. Polls SENAITE LIMS FHIR R5 API every 60 seconds for new/updated DiagnosticReports
 2. Filters reports to only process those with a patient reference
 3. Resolves patient details (PID, name) from SENAITE
-4. Downloads the PDF attachment from each report
-5. Builds an HL7 MDM^T02 message with the PDF embedded as Base64 in OBX segment
-6. Sends the HL7 message via MLLP to OpenEMR's MLLP listener on port 6661
-7. OpenEMR stores the PDF as a document under the matched patient's chart
+4. Extracts the placer order number (OpenEMR `procedure_order_id`) from report identifiers
+5. Fetches individual Observation resources for each report (structured lab values)
+6. Builds an HL7 ORU^R01 message with OBX segments for each observation and sends via MLLP
+7. Downloads the PDF attachment from each report
+8. Builds an HL7 MDM^T02 message with the PDF embedded as Base64 in OBX segment
+9. Sends the MDM message via MLLP to OpenEMR's MLLP listener on port 6661
+10. OpenEMR stores structured results in `procedure_result` and the PDF as a patient document
 
 ---
 
@@ -49,20 +57,24 @@ The **SENAITE DiagnosticReport Poller** is an OIE (Open Integration Engine v4.5.
 +------------------+        FHIR R5 / HTTPS         +------------------+
 |                  | <-----------------------------> |                  |
 |   SENAITE LIMS   |   GET DiagnosticReport          |   OIE Channel    |
-|   (Lab System)   |   GET Patient/{uuid}            | (DR Poller)      |
+|   (Lab System)   |   GET Patient/{uuid}            | (DR Poller v3)   |
+|                  |   GET Observation/{id}           |                  |
 |                  |   GET PDF attachment             |                  |
 +------------------+                                 +--------+---------+
                                                               |
-                                                     MDM^T02 HL7 via MLLP
-                                                     (port 6661)
+                                                     ORU^R01 (structured results)
+                                                     MDM^T02 (PDF document)
+                                                     via MLLP (port 6661)
                                                               |
                                                      +--------v---------+
                                                      |                  |
                                                      |    OpenEMR       |
                                                      | (MLLP Listener)  |
                                                      |                  |
-                                                     | Stores PDF as    |
-                                                     | patient document |
+                                                     | ORU -> procedure |
+                                                     |   _report/result |
+                                                     | MDM -> patient   |
+                                                     |   document (PDF) |
                                                      +------------------+
 
   Stop/Resume Control:
@@ -111,7 +123,7 @@ Docker Network: healthcare_setup_default
 
 ### 1. OIE Poller Channel (Source)
 - **File:** `CH-SENAITE_DiagnosticReport_Poller.xml`
-- **Channel ID:** `ch-senaite-dr-poller-v2`
+- **Channel ID:** `ch-senaite-dr-poller-v3`
 - **Location:** `/Users/apple/Desktop/Archive 4/healthcare_setup/oie/channels/`
 - **Deployed to OIE via REST API**
 
@@ -168,13 +180,22 @@ The entire channel logic runs inside the **JavaScript Reader source connector**.
     - httpsGetBytes(url, user, pass)           -- HTTPS GET returning byte array
     - sendMLLP(host, port, hl7)               -- raw MLLP sender
     - resolvePatient(patientRef)              -- FHIR Patient lookup with cache
-    - buildMDM(pid, lastName, firstName, ...)  -- HL7 MDM^T02 builder
+    - extractPlacerOrder(fullDr)              -- extract OpenEMR order ID from identifiers
+    - fetchObservations(resultRefs)           -- fetch Observation resources for structured results
+    - mapFhirStatusToHL7(fhirStatus)          -- convert FHIR status to HL7 OBR-25 code
+    - escapeHL7(s)                             -- escape HL7 special chars (^, |, \)
+    - buildORU(pid, lastName, firstName, ...)  -- HL7 ORU^R01 builder (structured results)
+    - buildMDM(pid, lastName, firstName, ...)  -- HL7 MDM^T02 builder (PDF document)
 3.  Startup banner (logs target, MLLP, interval)
 4.  Main while() loop:
     - Check isPaused() -> skip if paused
     - Load watermark (memory -> file -> 24h fallback)
     - FHIR search for DiagnosticReports since watermark
-    - For each report: resolve patient, fetch PDF, build MDM, send MLLP
+    - For each report:
+      a. Resolve patient
+      b. Extract placer order number
+      c. Fetch Observations -> build ORU^R01 -> send MLLP
+      d. Fetch PDF -> build MDM^T02 -> send MLLP
     - Save watermark (current time)
     - Log poll summary with counters
     - Sleep 60 seconds
@@ -233,10 +254,14 @@ while (!isInterrupted()) {
     |   |   +-- Log report details (ID, status, patient ref)
     |   |   +-- Skip if no patient reference
     |   |   +-- Resolve patient (FHIR Patient/{uuid})
+    |   |   +-- Extract placer order number from identifiers
+    |   |   +-- Fetch Observations (structured lab values)
+    |   |   +-- Build ORU^R01 with OBX per observation
+    |   |   +-- Send ORU via MLLP -> OpenEMR stores in procedure_result
     |   |   +-- Fetch full DiagnosticReport for PDF
     |   |   +-- Extract PDF (inline base64 or download URL)
     |   |   +-- Build MDM^T02 HL7 message
-    |   |   +-- Send via MLLP to OpenEMR
+    |   |   +-- Send MDM via MLLP -> OpenEMR stores PDF document
     |   |   +-- Log result (AA=accepted, AE=rejected, DOWN=error)
     |   |
     |   +-- Save watermark (current time -> memory + file)
@@ -303,7 +328,7 @@ globalChannelMap.put('senaite_dr_lastTs', nowIso);  // in-memory
 saveWatermark(nowIso);                                // file
 ```
 
-**Important:** The watermark uses **Cayman timezone** (`America/Cayman`, offset `-05:00`) to match SENAITE's `_lastUpdated` format. SENAITE's FHIR R5 does a **naive string comparison** on the `_lastUpdated` filter — it does NOT normalize timezones. If the watermark used UTC (`Z`) and SENAITE timestamps use `-05:00`, the filter would silently miss or duplicate reports.
+**Important:** The watermark uses **Cayman timezone** (`America/Cayman`, offset `-05:00`) to match SENAITE's `_lastUpdated` format. SENAITE's FHIR R5 does a **naive string comparison** on the `_lastUpdated` filter -- it does NOT normalize timezones. If the watermark used UTC (`Z`) and SENAITE timestamps use `-05:00`, the filter would silently miss or duplicate reports.
 
 ### Watermark File Location
 
@@ -371,8 +396,8 @@ function isPaused() {
 }
 ```
 
-- **Primary:** `globalMap.get('SENAITE_DR_STOP')` — set by the control channel HTTP API
-- **Fallback:** File `/opt/engine/appdata/senaite_dr_stop.txt` — for `docker exec` scenarios
+- **Primary:** `globalMap.get('SENAITE_DR_STOP')` -- set by the control channel HTTP API
+- **Fallback:** File `/opt/engine/appdata/senaite_dr_stop.txt` -- for `docker exec` scenarios
 - If either source returns `true` -> channel is PAUSED (logs "PAUSED by SENAITE_DR_STOP flag")
 - When transitioning from paused to running, it logs "RESUMED - polling again"
 
@@ -457,12 +482,12 @@ curl -s -k -c /tmp/oie_cookies.txt \
 
 # STOP the channel entirely
 curl -s -k -b /tmp/oie_cookies.txt \
-  -X POST "https://OIE_HOST:8443/api/channels/ch-senaite-dr-poller-v2/_stop" \
+  -X POST "https://OIE_HOST:8443/api/channels/ch-senaite-dr-poller-v3/_stop" \
   -H "X-Requested-With: XMLHttpRequest"
 
 # START the channel
 curl -s -k -b /tmp/oie_cookies.txt \
-  -X POST "https://OIE_HOST:8443/api/channels/ch-senaite-dr-poller-v2/_start" \
+  -X POST "https://OIE_HOST:8443/api/channels/ch-senaite-dr-poller-v3/_start" \
   -H "X-Requested-With: XMLHttpRequest"
 ```
 
@@ -502,10 +527,12 @@ Each DiagnosticReport has:
 - `id` - SENAITE internal ID
 - `status` - `registered`, `preliminary`, `final`, etc.
 - `subject.reference` - `Patient/{uuid}` (may be missing for unassigned reports)
+- `identifier[]` - includes the placer order number (OpenEMR procedure_order_id) with `use=secondary`
+- `result[]` - references to Observation resources (structured lab values)
 - `meta.lastUpdated` - last modification timestamp (Cayman timezone, `-05:00`)
 - `presentedForm[]` - PDF attachments (inline base64 or download URL)
 
-### 2. Fetch Full DiagnosticReport (for PDF)
+### 2. Fetch Full DiagnosticReport (for PDF and Observations)
 
 ```
 GET https://lab.doctorsexpress.ky/@@FHIR/r5/DiagnosticReport/{id}
@@ -515,9 +542,28 @@ Headers:
   Accept: application/fhir+json
 ```
 
-**Response:** Full DiagnosticReport with `presentedForm` containing the PDF.
+**Response:** Full DiagnosticReport with `presentedForm` containing the PDF and `result[]` containing Observation references.
 
-### 3. Resolve Patient
+### 3. Fetch Observation (Structured Lab Value)
+
+```
+GET https://lab.doctorsexpress.ky/@@FHIR/r5/Observation/{id}
+
+Headers:
+  Authorization: Basic {base64(admin:xT4nFHQqR91yfQgd)}
+  Accept: application/fhir+json
+```
+
+**Response:** FHIR Observation resource with:
+- `code.coding[0].code` - LOINC code (e.g., `6690-2` for WBC)
+- `code.coding[0].display` - Test name (e.g., `Leukocytes`)
+- `valueQuantity.value` - Result value (e.g., `7.5`)
+- `valueQuantity.unit` - Unit (e.g., `x10^3/uL`)
+- `referenceRange[0].low/high` - Reference range (if provided by SENAITE)
+- `interpretation[0].coding[0].code` - Abnormal flag (H, L, etc.)
+- `status` - `final`, `preliminary`, etc.
+
+### 4. Resolve Patient
 
 ```
 GET https://lab.doctorsexpress.ky/@@FHIR/r5/Patient/{uuid}
@@ -582,6 +628,128 @@ The script downloads the PDF bytes via `httpsGetBytes()` and Base64-encodes them
 1. Check for inline `data` first (preferred, no extra HTTP call)
 2. Fall back to `url` download if no inline data
 3. Skip the report if neither is available (counted as `skipNoPdf`)
+
+---
+
+## ORU^R01 Structured Results
+
+The channel builds ORU^R01 messages to deliver structured lab results (discrete values) to OpenEMR, in addition to the MDM^T02 PDF document.
+
+### Observation Fetching
+
+The `fetchObservations()` function iterates over the DiagnosticReport's `result[]` references and fetches each Observation individually:
+
+```javascript
+function fetchObservations(resultRefs) {
+    var observations = [];
+    for (var r = 0; r < resultRefs.length; r++) {
+        var ref = '' + resultRefs[r].reference;
+        var obsId = ref.replace(/^Observation\//, '');
+        var obsResult = httpsGet(SENAITE_BASE + '/@@FHIR/r5/Observation/' + obsId, ...);
+        var obs = JSON.parse(obsResult.body);
+        // Extract: code, display, value, unit, valueType, range, flag, status
+        observations.push({ code, display, value, unit, valueType, range, flag, status });
+    }
+    return observations;
+}
+```
+
+For each Observation, the following fields are extracted:
+
+| Field | Source | Example |
+|-------|--------|---------|
+| `code` | `obs.code.coding[0].code` | `6690-2` |
+| `display` | `obs.code.coding[0].display` | `Leukocytes` |
+| `value` | `obs.valueQuantity.value` or `obs.valueString` | `7.5` |
+| `unit` | `obs.valueQuantity.unit` or `.code` | `x10^3/uL` |
+| `valueType` | `NM` for quantities, `ST` for strings | `NM` |
+| `range` | `obs.referenceRange[0].low`-`high` | `4.5-11.0` |
+| `flag` | `obs.interpretation[0].coding[0].code` | `H` (high) |
+| `status` | Mapped from FHIR to HL7 via `mapFhirStatusToHL7()` | `F` (final) |
+
+### Placer Order Number Extraction
+
+The `extractPlacerOrder()` function finds the OpenEMR `procedure_order_id` from the DiagnosticReport's identifiers. SENAITE stores this as a `secondary` identifier:
+
+```javascript
+function extractPlacerOrder(fullDr) {
+    if (fullDr.identifier) {
+        for (var k = 0; k < fullDr.identifier.length; k++) {
+            if (fullDr.identifier[k].use === 'secondary') {
+                return '' + fullDr.identifier[k].value;  // e.g., "0035"
+            }
+        }
+    }
+    return '';
+}
+```
+
+This value is placed into OBR-2 (Placer Order Number) so OpenEMR can match results to the original order.
+
+### HL7 Escaping
+
+The `escapeHL7()` function prevents HL7 special characters in data values from corrupting the message structure:
+
+```javascript
+function escapeHL7(s) {
+    if (!s) return '';
+    s = '' + s;
+    s = s.replace(/\\/g, '\\E\\');   // \ -> \E\
+    s = s.replace(/\^/g, '\\S\\');   // ^ -> \S\
+    s = s.replace(/\|/g, '\\F\\');   // | -> \F\
+    return s;
+}
+```
+
+This is critical for units like `x10^3/uL` where the `^` would otherwise be interpreted as an HL7 component separator, truncating the unit to just `x10`. On the OpenEMR side, `rhl7Text()` in `receive_hl7_results.inc.php` reverses these escapes:
+
+```php
+function rhl7Text($s) {
+    $s = str_replace('\\S\\', '^', $s);  // \S\ -> ^
+    $s = str_replace('\\F\\', '|', $s);  // \F\ -> |
+    // ...
+}
+```
+
+### ORU^R01 Message Structure
+
+```
+MSH|^~\&|OIE_SENAITE|SENAITE LIMS (NARALabs)|OPENEMR|FAC|{timestamp}||ORU^R01|{ctrl_id}|P|2.3
+PID|1|{pid}|{pid}||{lastName}^{firstName}||||||||||||
+OBR|1|{placerOrder}||{drCode}^{drDisplay}^LN|||{timestamp}|||||||||||||||{timestamp}|||{hl7Status}
+OBX|1|NM|6690-2^Leukocytes^LN||7.5|x10\S\3/uL||N|||F
+OBX|2|NM|789-8^Erythrocytes^LN||4.8|x10\S\6/uL||N|||F
+OBX|3|NM|718-7^Hemoglobin^LN||14.2|g/dL||||F
+...
+```
+
+### Key OBR Fields
+
+| Position | Field | Value | Description |
+|----------|-------|-------|-------------|
+| OBR-2 | Placer Order Number | `0035` | OpenEMR `procedure_order_id` (zero-padded) |
+| OBR-4 | Universal Service ID | `30954-2^...^LN` | SENAITE DiagnosticReport code |
+| OBR-7 | Observation Date/Time | `20260703135500` | Timestamp of the report |
+| OBR-22 | Results Rpt/Status Chng Date/Time | `20260703135500` | Report date (populates "Reported" column in OpenEMR) |
+| OBR-25 | Result Status | `F` | `F`=final, `P`=preliminary, `C`=corrected |
+
+### Key OBX Fields
+
+| Position | Field | Example | Description |
+|----------|-------|---------|-------------|
+| OBX-2 | Value Type | `NM` | `NM`=numeric, `ST`=string |
+| OBX-3 | Observation Identifier | `6690-2^Leukocytes^LN` | LOINC code and display name |
+| OBX-5 | Observation Value | `7.5` | Result value (escaped via `escapeHL7()`) |
+| OBX-6 | Units | `x10\S\3/uL` | Units (escaped -- `\S\` represents `^`) |
+| OBX-7 | Reference Range | `4.5-11.0` | Normal range (escaped, if provided by SENAITE) |
+| OBX-8 | Abnormal Flags | `H` | `H`=high, `L`=low, empty=normal |
+| OBX-11 | Observation Result Status | `F` | `F`=final, `P`=preliminary |
+
+### SENAITE's Single-OBR Pattern
+
+SENAITE sends **one OBR** with a generic code (`30954-2`, "Relevant diagnostic tests/laboratory data note") containing **all** observations regardless of which ordered test they belong to. For multi-test orders (e.g., CBC + CRP + SPEP), all OBX segments appear under the same OBR.
+
+OpenEMR handles routing each OBX to the correct ordered test via the `rhl7BuildBidiSeqMap()` function (see [OpenEMR Result Processing](#openemr-result-processing)).
 
 ---
 
@@ -658,8 +826,9 @@ The MLLP listener (`mllp_listener.php`) is a PHP CLI daemon that:
 
 1. Listens on port 6661 for incoming MLLP connections
 2. Parses the HL7 message type
-3. For MDM^T02: extracts the PDF from OBX, creates a document in OpenEMR
-4. Returns an HL7 ACK (AA on success, AE on error)
+3. For ORU^R01: resolves lab_id from MSH-4, uses bidirectional mode for order matching, stores structured results
+4. For MDM^T02: extracts the PDF from OBX, creates a document in OpenEMR
+5. Returns an HL7 ACK (AA on success, AE on error)
 
 **Critical Fix Applied:** The listener runs as a CLI daemon without a web session. The following was added to prevent `authUserID` errors:
 
@@ -672,6 +841,104 @@ if (empty($_SESSION['authUserID'])) {
 ```
 
 **Production Note:** The MLLP listener must be started after every OpenEMR container restart. For production, add it to the container's entrypoint script or use a supervisor process.
+
+---
+
+## OpenEMR Result Processing
+
+When the MLLP listener receives an ORU^R01 message from the SENAITE poller, several OpenEMR-side enhancements route the structured results to the correct procedure order and test.
+
+### Lab ID Resolution (`mllp_resolve_lab_id`)
+
+The MLLP listener resolves the sending lab from MSH-4 (Sending Facility):
+
+```php
+function mllp_resolve_lab_id($hl7) {
+    // Extract MSH-4 (Sending Facility) from the HL7 message
+    // Look up procedure_providers WHERE name = MSH-4
+    // Return ppid if found, or 0 if not
+}
+```
+
+For SENAITE messages, MSH-4 = `SENAITE LIMS (NARALabs)`, which must match `procedure_providers.name` in the OpenEMR database.
+
+### Bidirectional Mode Selection
+
+When the lab_id is resolved (known sender) and OBR-2 contains a placer order number:
+
+```php
+$lab_id = mllp_resolve_lab_id($hl7);
+$direction = ($lab_id > 0 && mllp_has_placer_order($hl7)) ? 'B' : 'R';
+$result = receive_hl7_results($hl7, $matchreq, $lab_id, $direction, false);
+```
+
+- **Direction `B` (Bidirectional):** Uses `intval(OBR-2)` directly as `procedure_order_id` for exact order matching. No `control_id` lookup needed.
+- **Direction `R` (Results-only):** Legacy mode for unknown senders. Uses control_id matching (may create duplicate orders).
+
+This is backward-compatible: unknown senders still use `direction='R'` and `lab_id=0`.
+
+### Per-OBX Routing for Multi-Test Orders (`rhl7BuildBidiSeqMap`)
+
+SENAITE sends **one OBR** with all observations regardless of which ordered test they belong to. For multi-test orders (e.g., order with CBC + CRP + SPEP), OpenEMR must route each OBX to the correct `procedure_order_seq`.
+
+The `rhl7BuildBidiSeqMap()` function builds a LOINC-code-to-seq map using the `procedure_type` hierarchy:
+
+```php
+function rhl7BuildBidiSeqMap($order_id, $lab_id) {
+    $map = array();
+    // For each ordered test (procedure_order_code):
+    //   1. Map the test's own code to its seq
+    //   2. Look up the test in procedure_type (type='ord')
+    //   3. Find all child result types (type='res' with parent=ord)
+    //   4. Map each child result code to the parent test's seq
+    return $map;
+}
+```
+
+Example map for an order with CBC (seq=3), CRP (seq=1), SPEP (seq=2):
+
+```
+Result Code     -> Seq  (Parent Test)
+1988-5 (CRP)    -> 1    (CRP)
+13978-2 (SPEP)  -> 2    (SPEP)
+6690-2 (WBC)    -> 3    (CBC)
+789-8 (RBC)     -> 3    (CBC)
+718-7 (Hgb)     -> 3    (CBC)
+4544-3 (Hct)    -> 3    (CBC)
+777-3 (PLT)     -> 3    (CBC)
+785-6 (MCH)     -> 3    (CBC)
+786-4 (MCHC)    -> 3    (CBC)
+787-2 (MCV)     -> 3    (CBC)
+788-0 (RDW)     -> 3    (CBC)
+```
+
+During OBX processing, each result is routed to the correct report entry:
+
+```php
+if (!empty($bidi_seq_map) && isset($bidi_seq_map[$result_code])) {
+    $target_seq = $bidi_seq_map[$result_code];
+    // Find or create a report entry for this seq in $amain[]
+    // Route this OBX result to that report entry
+}
+```
+
+This creates separate `procedure_report` rows per seq, each with the correct `procedure_result` rows.
+
+### Order Status Update
+
+When results arrive, `procedure_order.order_status` is updated:
+
+| Report Status | Order Status Set |
+|---------------|-----------------|
+| `final` | `complete` |
+| `prelim`, `correct`, `review` | `reported` |
+
+A guard prevents a preliminary result from downgrading a previously completed order:
+
+```sql
+UPDATE procedure_order SET order_status = ?
+WHERE procedure_order_id = ? AND order_status NOT IN ('complete')
+```
 
 ---
 
@@ -781,11 +1048,12 @@ docker exec development-easy-openemr-1 pgrep -f mllp_listener.php
 When making changes to the channel script:
 
 1. Edit `CH-SENAITE_DiagnosticReport_Poller.xml`
-2. Run the Python injection script (Step 3 above)
-3. PUT to OIE with `--data-binary` (Step 4 above)
-4. Restart OIE: `docker restart oie`
+2. Delete the existing channel from OIE: `curl -sk -X DELETE 'https://localhost:8443/api/channels/ch-senaite-dr-poller-v3' -H 'X-Requested-With: OpenEMR' -u admin:admin`
+3. Copy the updated XML into the container: `docker cp CH-SENAITE_DiagnosticReport_Poller.xml oie:/tmp/ch_dr_v3.xml`
+4. Import with `--data-binary`: `docker exec oie curl -sk -X POST 'https://localhost:8443/api/channels' --data-binary @/tmp/ch_dr_v3.xml -H 'X-Requested-With: OpenEMR' -H 'Content-Type: application/xml' -u admin:admin`
+5. Restart OIE: `docker restart oie`
 
-**CRITICAL:** Always use `--data-binary` with curl, NEVER `-d`. The `-d` flag strips newlines from the file content, which turns the entire JavaScript into a single line. Since the script uses `//` comments, this causes the first comment to comment out the entire script, resulting in the channel appearing "started" but never polling.
+**CRITICAL:** Always use `--data-binary` with curl, NEVER `-d`. The `-d` flag strips newlines from the file content, which turns the entire JavaScript into a single line. This causes a StAX XML serialization failure where the channel appears "started" but never actually runs.
 
 ### SSLCtxBuilder Fix
 
@@ -794,6 +1062,15 @@ The source XML file uses `SSLCtxBuilder.create()` for HTTPS calls, but OIE requi
 ```python
 script_text = script_text.replace('SSLCtxBuilder.create()', 'new SSLCtxBuilder()')
 ```
+
+### OpenEMR Database Requirements
+
+For structured results to route correctly, the following must exist in the OpenEMR database:
+
+1. **`procedure_providers`** - A row with `name` = `SENAITE LIMS (NARALabs)` matching MSH-4 in the ORU message
+2. **`procedure_type`** - Parent-child hierarchy:
+   - `type='ord'` rows for each orderable test (e.g., CBC, CRP, SPEP) with `lab_id` pointing to the SENAITE provider
+   - `type='res'` rows for each result under the parent test, with LOINC `procedure_code` matching the OBX-3 codes from SENAITE
 
 ---
 
@@ -820,28 +1097,24 @@ After each poll that finds reports, a summary is logged:
 [SENAITE-DR] ======================== POLL #1 SUMMARY ========================
 [SENAITE-DR]  Total DiagnosticReports from SENAITE : 3
 [SENAITE-DR]  ---
-[SENAITE-DR]  Sent to OpenEMR (ACK=AA)            : 2
-[SENAITE-DR]  Sent to OpenEMR (no ACK/unknown)    : 0
-[SENAITE-DR]  Rejected by OpenEMR (ACK=AE/AR)     : 0
+[SENAITE-DR]  ORU^R01 Sent (ACK=AA)               : 2
+[SENAITE-DR]  ORU^R01 Failed (ACK=AE/AR/DOWN)      : 0
+[SENAITE-DR]  MDM^T02 Sent (ACK=AA)                : 2
+[SENAITE-DR]  MDM^T02 Failed (ACK=AE/AR/DOWN)      : 0
 [SENAITE-DR]  ---
 [SENAITE-DR]  Skipped - no patient reference       : 1
 [SENAITE-DR]  Skipped - patient resolve failed     : 0
 [SENAITE-DR]  Skipped - report fetch failed        : 0
 [SENAITE-DR]  Skipped - no PDF attachment          : 0
 [SENAITE-DR]  ---
-[SENAITE-DR]  Total processed                     : 2
-[SENAITE-DR]  Total skipped                       : 1
-[SENAITE-DR]  ---
 [SENAITE-DR]  Patients with reports sent:
 [SENAITE-DR]    1. P000019 (Adrees, Ahmed)
 [SENAITE-DR]    2. P000020 (Hameed, Rizwan)
-[SENAITE-DR]  Watermark timestamp                 : 2026-06-24T03:53:51-05:00
+[SENAITE-DR]  Watermark timestamp                 : 2026-07-03T08:55:00-05:00
 [SENAITE-DR] ================================================================
 ```
 
 ### Per-Report Log Details
-
-Only reports that **will be processed** are logged in detail. Reports without a patient reference are skipped silently (only counted in the summary as `Skipped - no patient reference`).
 
 For each DiagnosticReport with a patient:
 
@@ -850,12 +1123,15 @@ For each DiagnosticReport with a patient:
 [SENAITE-DR]   SENAITE ID : DR-001234
 [SENAITE-DR]   Status     : final
 [SENAITE-DR]   Patient Ref: Patient/abc-def-123
-[SENAITE-DR]   Updated    : 2026-06-23T05:14:00-05:00
+[SENAITE-DR]   Updated    : 2026-07-03T08:55:00-05:00
 [SENAITE-DR]   Patient    : Adrees, Ahmed (PID=P000019)
+[SENAITE-DR]   Placer Order: 0035
+[SENAITE-DR]   Observations: 9 fetched
+[SENAITE-DR]   ORU^R01    : ctrl=SENAITE_ORU_20260703135500_4821 | 12 segments, 1024 bytes
+[SENAITE-DR]   ORU MLLP   : ACK=AA (accepted)
 [SENAITE-DR]   PDF        : 49 KB (67924 base64 chars, source: download)
-[SENAITE-DR]   MDM^T02    : ctrl=SENAITE_DR_20260623170016_4821 | doc=DR_DR-001234 | HL7 size=68432 bytes
-[SENAITE-DR]   Sending to OpenEMR MLLP host.docker.internal:6661...
-[SENAITE-DR]   DELIVERED  : OpenEMR ACK=AA (accepted)
+[SENAITE-DR]   MDM^T02    : ctrl=SENAITE_DR_20260703135501_4822 | doc=DR_DR-001234 | HL7 size=68432 bytes
+[SENAITE-DR]   MDM MLLP   : ACK=AA (accepted)
 ```
 
 ### Resetting the Watermark
@@ -870,12 +1146,19 @@ docker exec oie rm /opt/engine/appdata/senaite_dr_watermark.txt
 docker exec oie sh -c 'echo "2026-06-01T00:00:00Z" > /opt/engine/appdata/senaite_dr_watermark.txt'
 ```
 
+### Checking Structured Results in OpenEMR
+
+After successful ORU delivery, structured results appear in OpenEMR under:
+- **Patient Chart -> Procedures -> Results** (via `single_order_results.inc.php`)
+- Each ordered test shows its results with: value, units, reference range, abnormal flag
+- Order status is updated to `complete` (final) or `reported` (preliminary)
+
 ### Checking Documents in OpenEMR
 
-After successful delivery, documents appear in OpenEMR under:
+After successful MDM delivery, documents appear in OpenEMR under:
 - **Patient Chart -> Documents -> SENAITE Diagnostic Reports**
 - Category: `SENAITE Diagnostic Reports`
-- Filename: `{timestamp}.pdf` (e.g., `20260623170016.pdf`)
+- Filename: `{timestamp}.pdf` (e.g., `20260703135501.pdf`)
 
 ---
 
@@ -883,12 +1166,22 @@ After successful delivery, documents appear in OpenEMR under:
 
 ### Channel STARTED but no poll logs
 
-**Cause:** Script has no newlines (all on one line). The `//` comments comment out everything.
+**Cause:** Script has no newlines (all on one line) due to `curl -d` stripping them, causing StAX XML serialization failure.
 
-**Fix:** Re-deploy using `--data-binary` instead of `-d` with curl:
+**Fix:** Delete the channel and re-import using `--data-binary`:
 ```bash
-curl ... --data-binary @/tmp/channel_full_senaite.xml   # CORRECT
-curl ... -d @/tmp/channel_full_senaite.xml              # WRONG - strips newlines!
+# Delete the corrupted channel
+docker exec oie curl -sk -X DELETE 'https://localhost:8443/api/channels/ch-senaite-dr-poller-v3' \
+  -H 'X-Requested-With: OpenEMR' -u admin:admin
+
+# Copy and re-import with --data-binary
+docker cp CH-SENAITE_DiagnosticReport_Poller.xml oie:/tmp/ch_dr_v3.xml
+docker exec oie curl -sk -X POST 'https://localhost:8443/api/channels' \
+  --data-binary @/tmp/ch_dr_v3.xml \
+  -H 'X-Requested-With: OpenEMR' -H 'Content-Type: application/xml' -u admin:admin
+
+# Restart OIE
+docker restart oie
 ```
 
 ### "No new DiagnosticReports found" on every poll
@@ -1013,16 +1306,34 @@ docker restart oie
 docker restart oie
 ```
 
+### Structured results all going to wrong test (seq=1)
+
+**Cause:** SENAITE sends one OBR with all observations. Without the per-OBX routing map, all results fall back to the first ordered test (seq=1).
+
+**Fix:** Ensure the `rhl7BuildBidiSeqMap()` function exists in `receive_hl7_results.inc.php` and that the `procedure_type` table has the correct parent-child hierarchy (ord -> res) for all SENAITE tests.
+
+### Units truncated (e.g., `x10` instead of `x10^3/uL`)
+
+**Cause:** The `^` character in units like `x10^3/uL` is interpreted as an HL7 component separator, truncating the field.
+
+**Fix:** The `escapeHL7()` function in the channel's `buildORU()` converts `^` to `\S\` before embedding in OBX. The PHP `rhl7Text()` function converts `\S\` back to `^` when storing. Ensure the channel has the latest `escapeHL7()` function deployed.
+
+### Reported date shows `0000-00-00 00:00`
+
+**Cause:** OBR-22 (Results Rpt/Status Chng Date/Time) was empty in the ORU message. OpenEMR reads `date_report` from OBR-22.
+
+**Fix:** The `buildORU()` function now places the timestamp at both OBR-7 (Observation Date/Time) and OBR-22 (Results Report Date/Time). Ensure the channel has the latest `buildORU()` deployed.
+
 ---
 
 ## Known Issues & Fixes Applied
 
-### 1. curl -d Strips Newlines (CRITICAL)
+### 1. curl -d Strips Newlines / StAX Serialization Failure (CRITICAL)
 
 - **Issue:** `curl -d @file` strips carriage returns and newlines from the file content
-- **Impact:** Entire JavaScript becomes one line; `//` comments kill the whole script
-- **Symptom:** Channel shows STARTED, deploy logs appear, but zero poll logs
-- **Fix:** Always use `--data-binary @file` for PUT requests
+- **Impact:** The 32K+ JavaScript source is stored as a single line in Mirth's database. Mirth's `ObjectXMLSerializer` fails with a StAX error (`XMLStreamReader not in START_DOCUMENT or START_ELEMENT state`) when trying to deserialize it back.
+- **Symptom:** Channel shows STARTED in status API (stale cache) but JavaScript Reader thread never executes. GET on the channel returns HTTP 204 (empty) instead of XML. Zero poll logs.
+- **Fix:** Always use `--data-binary @file` for POST/PUT requests to preserve newlines
 
 ### 2. SSLCtxBuilder.create() Not Available in OIE
 
@@ -1053,7 +1364,7 @@ docker restart oie
 
 ### 7. Timezone Mismatch with SENAITE `_lastUpdated` Filter
 
-- **Issue:** SENAITE FHIR R5 timestamps use Cayman timezone (`-05:00`), but the watermark originally used UTC (`Z`). SENAITE's `_lastUpdated=gt{value}` filter does a naive string comparison — it does NOT normalize timezones before comparing.
+- **Issue:** SENAITE FHIR R5 timestamps use Cayman timezone (`-05:00`), but the watermark originally used UTC (`Z`). SENAITE's `_lastUpdated=gt{value}` filter does a naive string comparison -- it does NOT normalize timezones before comparing.
 - **Impact:** Reports were missed or re-fetched because `05:55:03-05:00` string-compares differently than `10:55:03Z` even though they represent the same moment.
 - **Fix:** Changed watermark format to use `America/Cayman` timezone so both sides use the same `-05:00` offset format.
 
@@ -1067,7 +1378,7 @@ docker restart oie
 
 - **Issue:** The MLLP listener runs as `root` inside the Docker container. When `Document::createDocument` creates a new patient document directory via `mkdir()`, it's owned by `root:root` with `0700` permissions. Apache (running as user `apache`) can't read the directory.
 - **Impact:** Documents are stored on disk and the database record exists, but OpenEMR shows "The requested document is not present at the expected location" when trying to view them.
-- **Fix:** Added ownership correction in `Document.class.php` — after `mkdir()`, if running as root, the directory ownership is set to match the web server user (determined from the parent `documents/` directory).
+- **Fix:** Added ownership correction in `Document.class.php` -- after `mkdir()`, if running as root, the directory ownership is set to match the web server user (determined from the parent `documents/` directory).
 
 ### 10. MLLP Listener Not Auto-Started
 
@@ -1075,6 +1386,29 @@ docker restart oie
 - **Impact:** Documents sent by the poller get `MLLP result=DOWN` until listener is started
 - **Fix (Dev):** Manual `docker exec -d` command
 - **Fix (Production):** Add to OpenEMR container entrypoint script or use a process supervisor
+
+### 11. ORU Results All Routed to First Ordered Test (seq=1)
+
+- **Issue:** SENAITE sends one OBR with a generic code (`30954-2`) containing all observations. The existing fallback in `receive_hl7_results.inc.php` routed all OBX results to the first ordered test's seq.
+- **Impact:** For multi-test orders (e.g., CBC + CRP + SPEP), all results appeared under the first test. The other tests showed empty results.
+- **Fix:** Added `rhl7BuildBidiSeqMap()` function that builds a LOINC-code-to-seq map using the `procedure_type` parent-child hierarchy. During OBX processing, each result is routed to the correct report entry based on which ordered test it belongs to. Creates separate `procedure_report` entries per seq dynamically.
+
+### 12. Unit Truncation (`x10^3/uL` -> `x10`)
+
+- **Issue:** Lab units containing `^` (e.g., `x10^3/uL` for WBC count) were truncated because `^` is the HL7 component separator.
+- **Impact:** Units displayed as `x10` instead of `x10^3/uL` in OpenEMR's results screen.
+- **Fix:** Added `escapeHL7()` function to the channel's `buildORU()` that converts `^` to `\S\`, `|` to `\F\`, and `\` to `\E\` in OBX value, unit, and range fields. OpenEMR's `rhl7Text()` already reverses these escapes (`\S\` -> `^`).
+
+### 13. Reported Date Shows `0000-00-00 00:00`
+
+- **Issue:** OBR-22 (Results Rpt/Status Chng Date/Time) was empty in the ORU message. OpenEMR reads `date_report` from `$a[22]` (OBR field index 22).
+- **Impact:** The "Reported" column in the results screen showed `0000-00-00 00:00`.
+- **Fix:** Updated `buildORU()` to place the `now` timestamp at both OBR-7 (Observation Date/Time) and OBR-22 (Results Report Date/Time).
+
+### 14. Lab ID Mismatch in MLLP Dispatch (lab_id=0)
+
+- **Issue:** The MLLP listener called `receive_hl7_results()` with `lab_id=0` and `direction='R'`. Since SENAITE orders were created with a specific `lab_id` (e.g., 3), the order matching query `WHERE lab_id = 0 AND control_id = ?` never found the existing order. A duplicate order was created instead.
+- **Fix:** Added `mllp_resolve_lab_id()` to resolve the sending lab from MSH-4 (Sending Facility), and `mllp_has_placer_order()` to detect if OBR-2 contains a valid placer order number. When both conditions are met, uses `direction='B'` (bidirectional) which matches orders by `procedure_order_id` directly.
 
 ---
 
@@ -1092,7 +1426,7 @@ For devops (Umer) to set up on the production/dev server:
    - Import BOTH channel XMLs via OIE API using `--data-binary`:
      - `CH-SENAITE_DiagnosticReport_Poller.xml` (with SSLCtxBuilder fix applied)
      - `SENAITE_DR_Control.xml`
-   - Verify channel IDs: `ch-senaite-dr-poller-v2` and `senaite-dr-control-v1`
+   - Verify channel IDs: `ch-senaite-dr-poller-v3` and `senaite-dr-control-v1`
    - Restart OIE to deploy
 
 3. **MLLP Listener:**
@@ -1103,13 +1437,18 @@ For devops (Umer) to set up on the production/dev server:
    - Navigate to `https://<openemr-host>/sql_patch.php` to apply the database migration
    - This creates: SENAITE procedure provider, all procedure types, `SENAITE Diagnostic Reports` document category, and `lims_push_provider_id` global
    - The patch is idempotent (safe to run multiple times)
+   - Verify `procedure_providers.name` matches `SENAITE LIMS (NARALabs)` (must match MSH-4 in ORU messages)
+   - Verify `procedure_type` hierarchy: each orderable test (`type='ord'`) has child result types (`type='res'`) with correct LOINC codes
 
 5. **Verification:**
    - Check OIE logs for `[SENAITE-DR] POLL #1` messages
    - Check control channel is responding: `curl http://OIE_HOST:4080/senaite-dr-control/?action=status`
    - Test stop/resume: `curl http://OIE_HOST:4080/senaite-dr-control/?action=stop` then `?action=start`
    - Check watermark file is being written
-   - Submit a test lab report in SENAITE and verify it appears in OpenEMR
+   - Submit a test lab order, finalize in SENAITE, and verify:
+     - Structured results appear in OpenEMR (Procedures -> Results) with correct values, units, and test routing
+     - PDF document appears under patient chart (Documents -> SENAITE Diagnostic Reports)
+     - Order status updated to `complete`
 
 6. **Monitoring:**
    - Monitor OIE logs for `SENAITE-DR` entries
@@ -1119,6 +1458,6 @@ For devops (Umer) to set up on the production/dev server:
 
 ---
 
-*Last Updated: 2026-06-24*
-*Poller Channel Version: v2 (ch-senaite-dr-poller-v2)*
+*Last Updated: 2026-07-03*
+*Poller Channel Version: v3 (ch-senaite-dr-poller-v3)*
 *Control Channel Version: v1 (senaite-dr-control-v1)*

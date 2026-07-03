@@ -342,7 +342,12 @@ function mllp_dispatch($hl7, $msg_type)
     // ORU (Lab Results / Progress Notes) or MDM (Medical Documents)
     if (stripos($msg_type, 'ORU') !== false || stripos($msg_type, 'MDM') !== false) {
         $matchreq = '';
-        $result = receive_hl7_results($hl7, $matchreq, 0, 'R', false);
+        $lab_id = mllp_resolve_lab_id($hl7);
+        // If the sending lab is known and the message has a placer order number
+        // (our procedure_order_id), use bidirectional mode for direct order matching.
+        $direction = ($lab_id > 0 && mllp_has_placer_order($hl7)) ? 'B' : 'R';
+        mllp_log("  Lab ID: $lab_id, Direction: $direction");
+        $result = receive_hl7_results($hl7, $matchreq, $lab_id, $direction, false);
 
         if (!empty($result['fatal'])) {
             return [
@@ -472,6 +477,57 @@ function mllp_log($message)
 {
     $ts = date('Y-m-d H:i:s');
     echo "[$ts] $message\n";
+}
+
+/**
+ * Resolve a lab_id (procedure_providers.ppid) from the MSH-4 Sending Facility field.
+ *
+ * If MSH-4 matches a procedure_providers.name, return that provider's ppid.
+ * Otherwise return 0 (unknown sender — existing behavior).
+ *
+ * @param  string $hl7  Raw HL7 message
+ * @return int          procedure_providers.ppid, or 0 if not found
+ */
+function mllp_resolve_lab_id($hl7)
+{
+    $d1 = substr($hl7, 3, 1);
+    $segs = explode("\r", $hl7);
+    $msh = explode($d1, $segs[0]);
+    $sending_facility = trim($msh[3] ?? '');
+
+    if ($sending_facility === '') {
+        return 0;
+    }
+
+    $row = sqlQuery(
+        "SELECT ppid FROM procedure_providers WHERE name = ? LIMIT 1",
+        array($sending_facility)
+    );
+
+    return !empty($row['ppid']) ? intval($row['ppid']) : 0;
+}
+
+/**
+ * Check if the first OBR segment contains a valid placer order number in OBR-2.
+ *
+ * A non-zero integer in OBR-2 indicates the sending system used the OpenEMR
+ * procedure_order_id as the placer order number, enabling bidirectional matching.
+ *
+ * @param  string $hl7  Raw HL7 message
+ * @return bool
+ */
+function mllp_has_placer_order($hl7)
+{
+    $d1 = substr($hl7, 3, 1);
+    $segs = explode("\r", $hl7);
+    foreach ($segs as $seg) {
+        $fields = explode($d1, $seg);
+        if (($fields[0] ?? '') === 'OBR') {
+            $placer = intval($fields[2] ?? 0);
+            return $placer > 0;
+        }
+    }
+    return false;
 }
 
 /**
