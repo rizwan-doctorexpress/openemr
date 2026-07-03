@@ -121,7 +121,29 @@ function rhl7FlushMain(&$amain, $commentdelim = "\n")
                 unset($amain[0]);
             }
         }
+        // Capture order/status info before rhl7InsertRow clears the array.
+        $flush_order_id = $arr['rep']['procedure_order_id'] ?? null;
+        $flush_report_status = $arr['rep']['report_status'] ?? null;
+
         $procedure_report_id = rhl7InsertRow($arr['rep'], 'procedure_report');
+
+        // Update procedure_order status based on report status.
+        if (!empty($flush_order_id) && !empty($flush_report_status)) {
+            $new_status = '';
+            if ($flush_report_status === 'final') {
+                $new_status = 'complete';
+            } elseif (in_array($flush_report_status, ['prelim', 'correct', 'review'])) {
+                $new_status = 'reported';
+            }
+            if ($new_status) {
+                sqlStatement(
+                    "UPDATE procedure_order SET order_status = ? " .
+                    "WHERE procedure_order_id = ? AND order_status NOT IN ('complete')",
+                    array($new_status, $flush_order_id)
+                );
+            }
+        }
+
         foreach ($arr['res'] as $ares) {
             $ares['procedure_report_id'] = $procedure_report_id;
             // obxkey was used to identify parent results but is not stored.
@@ -757,6 +779,49 @@ function create_skeleton_patient($patient_data)
  *                            value is an existing pid or 0 to specify creating a patient
  * @return array              Array of errors and match requests, if any
  */
+/**
+ * Build a mapping from individual result LOINC codes to procedure_order_seq.
+ * Uses the procedure_type hierarchy: for each ordered test, finds its child
+ * result codes and maps them to the test's seq. Also maps any ordered code
+ * that is itself a single-result test (e.g., CRP 1988-5).
+ *
+ * @param int $order_id  The procedure_order_id
+ * @param int $lab_id    The lab's ppid (procedure_providers.ppid)
+ * @return array         Mapping of result_code => procedure_order_seq
+ */
+function rhl7BuildBidiSeqMap($order_id, $lab_id)
+{
+    $map = array();
+    $ordered = sqlStatement(
+        "SELECT procedure_order_seq, procedure_code FROM procedure_order_code " .
+        "WHERE procedure_order_id = ? ORDER BY procedure_order_seq",
+        array($order_id)
+    );
+    while ($row = sqlFetchArray($ordered)) {
+        $seq = intval($row['procedure_order_seq']);
+        $code = $row['procedure_code'];
+        // The ordered code itself maps to its seq (covers single-result tests)
+        $map[$code] = $seq;
+        // Find child result codes via procedure_type hierarchy
+        $typeRow = sqlQuery(
+            "SELECT procedure_type_id FROM procedure_type " .
+            "WHERE procedure_code = ? AND procedure_type = 'ord' AND lab_id = ? LIMIT 1",
+            array($code, $lab_id)
+        );
+        if (!empty($typeRow)) {
+            $children = sqlStatement(
+                "SELECT procedure_code FROM procedure_type " .
+                "WHERE parent = ? AND procedure_type = 'res'",
+                array($typeRow['procedure_type_id'])
+            );
+            while ($child = sqlFetchArray($children)) {
+                $map[$child['procedure_code']] = $seq;
+            }
+        }
+    }
+    return $map;
+}
+
 function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $dryrun = false, $matchresp = null)
 {
     global $rhl7_return;
@@ -807,6 +872,7 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
     $porow = false;
     $pcrow = false;
     $oprow = false;
+    $bidi_seq_map = null; // bidirectional result-code-to-seq routing map
 
     $code_seq_array = array(); // tracks sequence numbers of order codes
     $results_category_id = 0;  // document category ID for lab results
@@ -1264,6 +1330,25 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
                 "ORDER BY (procedure_order_seq <= ?), procedure_order_seq LIMIT 1";
             $pcqueryargs = array($in_orderid, $in_procedure_code, $code_seq_array[$in_procedure_code]);
             $pcrow = sqlQuery($pcquery, $pcqueryargs);
+            if (empty($pcrow) && $direction === 'B') {
+                // In bidirectional mode the order was already matched via OBR-2
+                // (placer order number). If the reporting lab uses its own code
+                // system in OBR-4 (e.g. SENAITE returns a generic DiagnosticReport
+                // code instead of the originally ordered procedure code), fall back
+                // to the first existing procedure_order_code for this order rather
+                // than creating a spurious duplicate.
+                //
+                // Build a result-code-to-seq map so that during OBX processing each
+                // result can be routed to the correct ordered test (e.g. WBC → CBC
+                // panel, CRP → CRP test) instead of all going to seq 1.
+                $bidi_seq_map = rhl7BuildBidiSeqMap($in_orderid, $lab_id);
+                $pcrow = sqlQuery(
+                    "SELECT pc.* FROM procedure_order_code AS pc " .
+                    "WHERE pc.procedure_order_id = ? " .
+                    "ORDER BY pc.procedure_order_seq LIMIT 1",
+                    array($in_orderid)
+                );
+            }
             if (empty($pcrow)) {
                 // There is no matching procedure in the order, so it must have been
                 // added after the original order was sent, either as a manual request
@@ -1356,6 +1441,37 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
             // If this is a text result that duplicates the previous result except
             // for its value, then treat it as an extension of that result's value.
             $i = count($amain) - 1;
+
+            // In bidirectional mode with seq map, route this OBX to the correct
+            // report entry based on the result code's parent ordered test.
+            if (!empty($bidi_seq_map) && isset($bidi_seq_map[$result_code])) {
+                $target_seq = $bidi_seq_map[$result_code];
+                // Find existing report entry for this seq
+                $found_idx = -1;
+                for ($bi = 0; $bi < count($amain); $bi++) {
+                    if (isset($amain[$bi]['rep']['procedure_order_seq'])
+                        && $amain[$bi]['rep']['procedure_order_seq'] == $target_seq
+                    ) {
+                        $found_idx = $bi;
+                        break;
+                    }
+                }
+                if ($found_idx >= 0) {
+                    $i = $found_idx;
+                } else {
+                    // Create a new report entry for this seq (clone from the OBR report)
+                    $base_rep = $amain[count($amain) - 1]['rep'];
+                    $new_rep = $base_rep;
+                    $new_rep['procedure_order_seq'] = $target_seq;
+                    $i = count($amain);
+                    $amain[$i] = array(
+                        'rep' => $new_rep,
+                        'res' => array(),
+                        'fid' => $amain[count($amain) - 2]['fid'] ?? '',
+                    );
+                }
+            }
+
             $j = count($amain[$i]['res']) - 1;
             if (
                 $j >= 0 && $context == 'OBX' && $a[2] == 'TX'
@@ -1467,9 +1583,10 @@ function receive_hl7_results(&$hl7, &$matchreq, $lab_id = 0, $direction = 'B', $
             // obxkey is to allow matching this as a parent result.
             $ares['obxkey'] = $a[3] . $d1 . ($a[4] ?? '');
 
-            // Append this result to those for the most recent report.
-            // Note the 'procedure_report_id' item is not yet present.
-            $amain[count($amain) - 1]['res'][] = $ares;
+            // Append this result to the appropriate report entry.
+            // $i was set earlier; it may differ from count($amain)-1 when
+            // bidirectional seq routing is active.
+            $amain[$i]['res'][] = $ares;
         } elseif ('OBX' == $a[0] && 'MDM' == $msgtype) {
             $context = $a[0];
             if ($a[2] == 'TX') {
