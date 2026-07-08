@@ -104,17 +104,8 @@ function onvalue($name)
     // lab_director is the id of the organization in the users table
     // except when it's not in the address book, then it's the name
     if (!empty($_POST['form_save'])) {
-        $org_qry = "SELECT organization FROM users WHERE id = ?";
-        $org_res = sqlQuery($org_qry, array($_POST['form_name']));
-        $org_name = $org_res['organization'];
-        if (empty($org_res) && $ppid) {
-            $org_qry = "SELECT name FROM procedure_providers WHERE ppid = ?";
-            $org_res = sqlQuery($org_qry, array($ppid));
-            $org_name = $org_res['name'];
-        }
         $sets =
-            "name = '" . add_escape_custom($org_name) . "', " .
-            "lab_director = " . invalue('form_name') . ", " .
+            "name = " . invalue('form_name') . ", " .
             "npi = " . invalue('form_npi') . ", " .
             "send_app_id = " . invalue('form_send_app_id') . ", " .
             "send_fac_id = " . invalue('form_send_fac_id') . ", " .
@@ -166,30 +157,6 @@ function onvalue($name)
 
     $ppid_active = $row['active'] ?? null;
 
-    $org_query = "SELECT id, organization FROM users WHERE abook_type LIKE 'ord_%'";
-    $org_res = sqlStatement($org_query);
-    $optionsStr = '';
-    while ($org_row = sqlFetchArray($org_res)) {
-        $org_name = $org_row['organization'];
-        $selected = '';
-        if ($ppid) {
-            if ($row['lab_director'] == $org_row['id']) {
-                $selected = "selected";
-                $optionsStr .= "<option value='" . attr($org_row['id']) . "' $selected>" . text($org_name) . "</option>";
-            }
-        } else {
-            $checkName = sqlQuery("SELECT `name` FROM `procedure_providers` WHERE `name` = ?", [$org_name]);
-            if (empty($checkName['name'])) {
-                $optionsStr .= "<option value='" . attr($org_row['id']) . "' $selected>" . text($org_name) . "</option>";
-            }
-        }
-    }
-    // no Address book entry for this provider. Use the one in the procedure_providers table
-    if (empty($optionsStr) && $ppid) {
-        $org_name = $row['name'] ?? '';
-        $selected = "selected";
-        $optionsStr .= "<option value='" . attr($org_row['id']) . "' $selected>" . text($org_name) . "</option>";
-    }
     ?>
     <div class="page-header" name="form_legend" id="form_legend">
         <h4><?php echo xlt('Enter Provider Details'); ?><i id="enter-details-tooltip" class="fa fa-info-circle oe-text-black oe-superscript ml-2" aria-hidden="true"></i></h4>
@@ -214,16 +181,11 @@ function onvalue($name)
                                 <div class="label-div">
                                     <label for="form_name"><?php echo xlt('Name'); ?>:</label><a href="#name_info" class="info-anchor icon-tooltip" data-toggle="collapse"><i class="fa fa-question-circle" aria-hidden="true"></i></a>
                                 </div>
-                                <select name='form_name' id='form_name' class='form-control'>
-                                    <?php echo $optionsStr ?? ''; ?>
-                                </select>
+                                <input type='text' name='form_name' id='form_name' maxlength='255' value='<?php echo attr($row['name'] ?? ''); ?>' class='form-control' placeholder='<?php echo xla('Enter Provider Name'); ?>' />
                             </div>
                             <div id="name_info" class="collapse">
                                 <a href="#name_info" data-toggle="collapse" class="oe-pull-away"><i class="fa fa-times oe-help-x" aria-hidden="true"></i></a>
-                                <p><?php echo xlt("Name - Select a provider name from the drop-down list"); ?></p>
-                                <p><?php echo xlt("For the name to appear on the drop-down list it must be first entered in Administration > Address Book "); ?></p>
-                                <p><?php echo xlt("Select Lab Service in the Type drop-down box and enter a name under organization"); ?></p>
-                                <p><?php echo xlt("For detailed instructions close the 'Enter Provider Details' popup and click on the Help icon on the main form. "); ?><i class="fa fa-question-circle" aria-hidden="true"></i></p>
+                                <p><?php echo xlt("Name - Enter the procedure provider name (e.g. lab name or integration channel name)"); ?></p>
                             </div>
                         </div>
                         <div class="col-sm-6">

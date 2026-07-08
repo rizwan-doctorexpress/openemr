@@ -106,6 +106,7 @@ function doedclick_edit(ppid) {
                         <table class="table table-striped table-hover">
                             <thead>
                                 <tr>
+                                    <th><?php echo xlt('ID'); ?></th>
                                     <th title='<?php echo xla('Click to view or edit'); ?>'><?php echo xlt('Name'); ?></th>
                                     <th><?php echo xlt('NPI'); ?></th>
                                     <th><?php echo xlt('Protocol'); ?></th>
@@ -116,6 +117,7 @@ function doedclick_edit(ppid) {
                                 <?php
                                 while ($row = sqlFetchArray($res)) {
                                     echo " <tr class='detail'>";
+                                    echo "  <td>" . text($row['ppid']) . "</td>\n";
                                     echo "  <td>" . text($row['name']) . "</td>\n";
                                     echo "  <td>" . text($row['npi']) . "</td>\n";
                                     echo "  <td>" . text($row['protocol']) . "</td>\n";
