@@ -198,7 +198,7 @@ function receive_hl7_adt($hl7)
                 "system",
                 "",
                 1,
-                "ADT^$event_type received - Updated patient PID: $match_pid ({$patient['lname']}, {$patient['fname']})"
+                "ADT^$event_type received - Updated patient PID: $match_pid"
                 . ($event_type !== $normalized_event ? " [alias for $normalized_event]" : "")
             );
         } elseif ($match_pid === 0 || $match_pid === -1) {
@@ -217,7 +217,7 @@ function receive_hl7_adt($hl7)
                 "system",
                 "",
                 ($match_pid === -1) ? 0 : 1,
-                "ADT^$event_type received - $note ({$patient['lname']}, {$patient['fname']})"
+                "ADT^$event_type received - $note"
                 . ($event_type !== $normalized_event ? " [alias for $normalized_event]" : "")
             );
         }
@@ -570,8 +570,8 @@ function receive_hl7_siu($hl7)
         if ($event_type === 'S15') {
             // Cancel appointment — find by eCW appointment ID stored in pc_hometext prefix
             return siu_cancel_appointment($ecw_appt_id, $patient_id);
-        } elseif ($event_type === 'S13') {
-            // Modify — try to find and update existing appointment
+        } elseif ($event_type === 'S13' || $event_type === 'S14') {
+            // Modify — try to find and update existing appointment (S14 is eCW's alias for S13)
             return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status);
         } else {
             // S12 — create new appointment
