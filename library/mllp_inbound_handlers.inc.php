@@ -524,10 +524,12 @@ function receive_hl7_siu($hl7)
 
         if ($sch) {
             $ecw_appt_id = $sch[1] ?? '';
-            $reason = mllp_hl7_decode($sch[7] ?? '');
+            // eCW fills SCH[2] with filler appt ID, shifting all subsequent fields by +1
+            // vs standard HL7 where SCH[2] is empty. So reason=[8], timing=[10], status=[21].
+            $reason = mllp_hl7_decode($sch[8] ?? '');
 
-            // SCH-9: Appointment timing — eCW sends startDT^endDT (YYYYMMDDHHMMSS)
-            $timing_parts = explode($d2, $sch[9] ?? '');
+            // SCH[10]: eCW sends compact timing as startDT^endDT (YYYYMMDDHHMMSS)
+            $timing_parts = explode($d2, $sch[10] ?? '');
             $start_dt = $timing_parts[0] ?? '';
             $end_dt   = $timing_parts[1] ?? '';
             if (!empty($start_dt) && strlen($start_dt) >= 8) {
@@ -548,9 +550,13 @@ function receive_hl7_siu($hl7)
                 $end_time = date('H:i:s', $end_ts);
             }
 
-            // SCH-20: Appointment status (eCW compact SCH format)
-            if (!empty($sch[20])) {
-                $appt_status = mllp_hl7_decode($sch[20]);
+            // Status is the last meaningful field in SCH — position varies by eCW message type,
+            // so scan backward from the end to find the last non-empty value.
+            for ($i = count($sch) - 1; $i > 10; $i--) {
+                if (($sch[$i] ?? '') !== '') {
+                    $appt_status = mllp_hl7_decode($sch[$i]);
+                    break;
+                }
             }
         }
 
@@ -569,8 +575,8 @@ function receive_hl7_siu($hl7)
         }
 
         // Handle based on event type
-        if ($event_type === 'S15') {
-            // Cancel appointment — find by eCW appointment ID stored in pc_hometext prefix
+        if ($event_type === 'S15' || $event_type === 'S22') {
+            // Cancel appointment — S22 is eCW's cancel event (alias for standard S15)
             return siu_cancel_appointment($ecw_appt_id, $patient_id);
         } elseif ($event_type === 'S13' || $event_type === 'S14') {
             // Modify — try to find and update existing appointment (S14 is eCW's alias for S13)
