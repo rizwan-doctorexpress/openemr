@@ -526,29 +526,31 @@ function receive_hl7_siu($hl7)
             $ecw_appt_id = $sch[1] ?? '';
             $reason = mllp_hl7_decode($sch[7] ?? '');
 
-            // SCH-11: Timing (^^duration^start^end)
-            $timing_parts = explode($d2, $sch[11] ?? '');
-            $sch_duration = (int)($timing_parts[2] ?? 15);
-            $duration_sec = $sch_duration * 60;
-            if (!empty($timing_parts[3]) && strlen($timing_parts[3]) >= 8) {
-                $dt = $timing_parts[3];
-                $event_date = substr($dt, 0, 4) . '-' . substr($dt, 4, 2) . '-' . substr($dt, 6, 2);
-                if (strlen($dt) >= 12) {
-                    $start_time = substr($dt, 8, 2) . ':' . substr($dt, 10, 2) . ':00';
+            // SCH-9: Appointment timing — eCW sends startDT^endDT (YYYYMMDDHHMMSS)
+            $timing_parts = explode($d2, $sch[9] ?? '');
+            $start_dt = $timing_parts[0] ?? '';
+            $end_dt   = $timing_parts[1] ?? '';
+            if (!empty($start_dt) && strlen($start_dt) >= 8) {
+                $event_date = substr($start_dt, 0, 4) . '-' . substr($start_dt, 4, 2) . '-' . substr($start_dt, 6, 2);
+                if (strlen($start_dt) >= 12) {
+                    $start_time = substr($start_dt, 8, 2) . ':' . substr($start_dt, 10, 2) . ':00';
                 }
             }
-            if (!empty($timing_parts[4]) && strlen($timing_parts[4]) >= 12) {
-                $dt2 = $timing_parts[4];
-                $end_time = substr($dt2, 8, 2) . ':' . substr($dt2, 10, 2) . ':00';
+            if (!empty($end_dt) && strlen($end_dt) >= 12) {
+                $end_time = substr($end_dt, 8, 2) . ':' . substr($end_dt, 10, 2) . ':00';
+                $end_ts   = strtotime($event_date . ' ' . $end_time);
+                $start_ts = strtotime($event_date . ' ' . $start_time);
+                if ($end_ts > $start_ts) {
+                    $duration_sec = $end_ts - $start_ts;
+                }
             } else {
-                // Calculate end time from start + duration
-                $end_ts = strtotime($event_date . ' ' . $start_time) + $duration_sec;
+                $end_ts   = strtotime($event_date . ' ' . $start_time) + $duration_sec;
                 $end_time = date('H:i:s', $end_ts);
             }
 
-            // SCH-25: Appointment status
-            if (!empty($sch[25])) {
-                $appt_status = mllp_hl7_decode($sch[25]);
+            // SCH-20: Appointment status (eCW compact SCH format)
+            if (!empty($sch[20])) {
+                $appt_status = mllp_hl7_decode($sch[20]);
             }
         }
 
@@ -680,16 +682,25 @@ function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
  */
 function siu_cancel_appointment($ecw_appt_id, $patient_id)
 {
-    $existing = null;
-
-    if (!empty($ecw_appt_id)) {
-        $existing = sqlQuery(
-            "SELECT pc_eid FROM openemr_postcalendar_events WHERE pc_pid = ? AND pc_hometext LIKE ? AND pc_apptstatus != 'x' ORDER BY pc_eid DESC LIMIT 1",
-            [$patient_id, "%[eCW:$ecw_appt_id]%"]
+    if (empty($ecw_appt_id)) {
+        EventAuditLogger::instance()->newEvent(
+            "mllp_siu_receive",
+            "system",
+            "",
+            0,
+            "SIU^S15 received - No eCW appointment ID found, cannot cancel for patient=$patient_id"
         );
+        return '';
     }
 
-    if (empty($existing['pc_eid'])) {
+    // Cancel ALL matching appointments (handles duplicates from prior S14 bug)
+    $result = sqlStatement(
+        "UPDATE openemr_postcalendar_events SET pc_apptstatus = 'x' WHERE pc_pid = ? AND pc_hometext LIKE ? AND pc_apptstatus != 'x'",
+        [$patient_id, "%[eCW:$ecw_appt_id]%"]
+    );
+    $rows_affected = sqlAffectedRows();
+
+    if ($rows_affected === 0) {
         EventAuditLogger::instance()->newEvent(
             "mllp_siu_receive",
             "system",
@@ -700,19 +711,12 @@ function siu_cancel_appointment($ecw_appt_id, $patient_id)
         return ''; // Not fatal — appointment may already be cancelled
     }
 
-    $pc_eid = $existing['pc_eid'];
-    sqlStatement(
-        "UPDATE openemr_postcalendar_events SET pc_apptstatus = 'x' WHERE pc_eid = ?",
-        [$pc_eid]
-    );
-
     EventAuditLogger::instance()->newEvent(
         "mllp_siu_receive",
         "system",
         "",
         1,
-        "SIU^S15 received - Cancelled appointment pc_eid=$pc_eid, patient=$patient_id" .
-        (!empty($ecw_appt_id) ? ", eCW ID=$ecw_appt_id" : "")
+        "SIU^S15 received - Cancelled $rows_affected appointment(s) for patient=$patient_id, eCW ID=$ecw_appt_id"
     );
 
     return '';
