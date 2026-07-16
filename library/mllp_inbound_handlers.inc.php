@@ -559,6 +559,31 @@ function receive_hl7_siu($hl7)
                     break;
                 }
             }
+
+            // Map eCW multi-char status codes to OpenEMR single-char apptstat codes.
+            // OpenEMR stores status as a single option_id from the 'apptstat' list_options list.
+            // Unmapped/unknown codes default to '-' (None) to avoid UI rendering garbage HTML.
+            $ecw_status_map = [
+                'PEN'    => '-',  // Pending → None (default)
+                'PEND'   => '-',
+                'ARR'    => '@',  // Arrived
+                'CHECK'  => '@',  // Checked In
+                'CHK'    => '@',
+                'COMP'   => '>',  // Completed / Checked out
+                'COM'    => '>',
+                'CNL'    => 'x',  // Cancelled
+                'CANCEL' => 'x',
+                'CAN'    => 'x',
+                'NS'     => '?',  // No Show
+                'NSH'    => '?',
+                'NOSHOW' => '?',
+            ];
+            if (isset($ecw_status_map[strtoupper($appt_status)])) {
+                $appt_status = $ecw_status_map[strtoupper($appt_status)];
+            } elseif (strlen($appt_status) > 1 && !in_array($appt_status, ['AVM', 'SMS', 'EMAIL', 'CALL'])) {
+                // Unknown multi-char code — safe fallback
+                $appt_status = '-';
+            }
         }
 
         // Match provider from AIG segment (AIG-3: NPI^lname^fname)
