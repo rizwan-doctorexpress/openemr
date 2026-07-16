@@ -524,12 +524,13 @@ function receive_hl7_siu($hl7)
 
         if ($sch) {
             $ecw_appt_id = $sch[1] ?? '';
-            // eCW fills SCH[2] with filler appt ID, shifting all subsequent fields by +1
-            // vs standard HL7 where SCH[2] is empty. So reason=[8], timing=[10], status=[21].
+            // eCW puts appointment type text at SCH-8 (not SCH-7 = Appointment Reason)
             $reason = mllp_hl7_decode($sch[8] ?? '');
 
-            // SCH[10]: eCW sends compact timing as startDT^endDT (YYYYMMDDHHMMSS)
-            $timing_parts = explode($d2, $sch[10] ?? '');
+            // SCH-11: Timing — eCW sends compact startDT^endDT (YYYYMMDDHHMMSS^YYYYMMDDHHMMSS)
+            // Original code read SCH[11] correctly but parsed wrong format (standard HL7 TQ
+            // uses ^^duration^start^end; eCW sends just start^end at components [0] and [1]).
+            $timing_parts = explode($d2, $sch[11] ?? '');
             $start_dt = $timing_parts[0] ?? '';
             $end_dt   = $timing_parts[1] ?? '';
             if (!empty($start_dt) && strlen($start_dt) >= 8) {
