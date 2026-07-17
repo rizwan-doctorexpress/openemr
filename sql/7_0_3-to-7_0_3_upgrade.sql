@@ -270,3 +270,35 @@ UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Johnson' AND `fname` LIKE '
 UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Mallick' AND `fname` LIKE 'Pragya%' AND `active` = 1;
 UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Pliego Cosano' AND `fname` LIKE 'Raul%' AND `active` = 1;
 #EndIf
+
+
+-- ============================================================
+-- PART 4: eCW Appointment Status Codes
+-- Add eCW's multi-char status codes to OpenEMR's apptstat
+-- list so the status field round-trips correctly from eCW HL7.
+-- ============================================================
+
+#IfNotRow2D list_options list_id apptstat option_id PEN
+INSERT INTO `list_options` (`list_id`, `option_id`, `title`, `seq`, `is_default`, `option_value`, `activity`)
+VALUES ('apptstat', 'PEN', 'Pending', 100, 0, 0, 1);
+#EndIf
+
+#IfNotRow2D list_options list_id apptstat option_id ARR
+INSERT INTO `list_options` (`list_id`, `option_id`, `title`, `seq`, `is_default`, `option_value`, `activity`)
+VALUES ('apptstat', 'ARR', 'Arrived', 110, 0, 0, 1);
+#EndIf
+
+#IfNotRow2D list_options list_id apptstat option_id COM
+INSERT INTO `list_options` (`list_id`, `option_id`, `title`, `seq`, `is_default`, `option_value`, `activity`)
+VALUES ('apptstat', 'COM', 'Completed', 120, 0, 0, 1);
+#EndIf
+
+#IfNotRow2D list_options list_id apptstat option_id CNL
+INSERT INTO `list_options` (`list_id`, `option_id`, `title`, `seq`, `is_default`, `option_value`, `activity`)
+VALUES ('apptstat', 'CNL', 'Cancelled', 130, 0, 0, 1);
+#EndIf
+
+#IfNotRow2D list_options list_id apptstat option_id NS
+INSERT INTO `list_options` (`list_id`, `option_id`, `title`, `seq`, `is_default`, `option_value`, `activity`)
+VALUES ('apptstat', 'NS', 'No Show', 140, 0, 0, 1);
+#EndIf
