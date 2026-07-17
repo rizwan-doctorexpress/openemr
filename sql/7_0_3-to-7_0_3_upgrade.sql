@@ -254,4 +254,19 @@ INSERT INTO `facility` (`name`) VALUES ('Synergy Chiropractic & Physiotherapy');
 #IfTable facility
 INSERT INTO `facility` (`name`) SELECT "The Children's Clinic Cayman" FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM `facility` WHERE `name` = "The Children's Clinic Cayman");
 #EndIf
+
+
+-- ============================================================
+-- PART 3: Authorize eCW Providers
+-- Providers must have authorized = 1 to appear in the
+-- appointment scheduling provider dropdown.
+-- ============================================================
+
+#IfTable users
+UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Buys' AND `fname` LIKE 'Philip%' AND `active` = 1;
+UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Cervera Serrano' AND `fname` LIKE 'Juan%' AND `active` = 1;
+UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Eccles' AND `fname` LIKE 'Lydon%' AND `active` = 1;
+UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Johnson' AND `fname` LIKE 'Carole%' AND `active` = 1;
+UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Mallick' AND `fname` LIKE 'Pragya%' AND `active` = 1;
+UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Pliego Cosano' AND `fname` LIKE 'Raul%' AND `active` = 1;
 #EndIf

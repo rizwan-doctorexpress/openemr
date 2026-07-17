@@ -581,10 +581,19 @@ function receive_hl7_siu($hl7)
                 'NSH'    => '?',
                 'NOSHOW' => '?',
             ];
-            if (isset($ecw_status_map[strtoupper($appt_status)])) {
-                $appt_status = $ecw_status_map[strtoupper($appt_status)];
-            } elseif (strlen($appt_status) > 1 && !in_array($appt_status, ['AVM', 'SMS', 'EMAIL', 'CALL'])) {
-                // Unknown multi-char code — safe fallback
+            // Check if the raw eCW code exists directly in this OpenEMR instance's apptstat
+            // list_options (e.g. a custom PEN/ARR list). If so, use it as-is so the status
+            // round-trips correctly. Otherwise fall back to the symbol mapping above.
+            $raw_upper = strtoupper($appt_status);
+            $optCheck  = sqlQuery(
+                "SELECT option_id FROM list_options WHERE list_id = 'apptstat' AND option_id = ? LIMIT 1",
+                [$raw_upper]
+            );
+            if (!empty($optCheck['option_id'])) {
+                $appt_status = $optCheck['option_id'];
+            } elseif (isset($ecw_status_map[$raw_upper])) {
+                $appt_status = $ecw_status_map[$raw_upper];
+            } elseif (strlen($appt_status) > 1) {
                 $appt_status = '-';
             }
         }
@@ -668,6 +677,11 @@ function receive_hl7_siu($hl7)
             $facility_id = (int)($defFac['id'] ?? 1);
         }
 
+        // Billing facility — use the facility flagged billing_location = 1; fall back to
+        // the appointment facility so pc_billing_location is never left empty.
+        $billingFac          = sqlQuery("SELECT id FROM facility WHERE billing_location = 1 ORDER BY id ASC LIMIT 1");
+        $billing_facility_id = !empty($billingFac['id']) ? (int)$billingFac['id'] : $facility_id;
+
         // Look up appointment category by name; fall back to catid=5 (Office Visit).
         $pc_catid = 5;
         if (!empty($reason)) {
@@ -701,10 +715,10 @@ function receive_hl7_siu($hl7)
             return siu_cancel_appointment($ecw_appt_id, $patient_id);
         } elseif ($event_type === 'S13' || $event_type === 'S14') {
             // Modify — try to find and update existing appointment (S14 is eCW's alias for S13)
-            return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw);
+            return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id);
         } else {
             // S12 — create new appointment
-            return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw);
+            return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id);
         }
     } finally {
         $GLOBALS['_siu_receiving_in_progress'] = false;
@@ -714,7 +728,7 @@ function receive_hl7_siu($hl7)
 /**
  * Create a new appointment from SIU^S12 data.
  */
-function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid = 5, $pc_title = 'Office Visit', $facility_id = 0, $ecw_raw = '')
+function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid = 5, $pc_title = 'Office Visit', $facility_id = 0, $ecw_raw = '', $billing_facility_id = 0)
 {
     $uuid = (new UuidRegistry(['table_name' => 'openemr_postcalendar_events']))->createUuid();
 
@@ -732,17 +746,20 @@ function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
         $defFac      = sqlQuery("SELECT id FROM facility ORDER BY billing_location DESC, id ASC LIMIT 1");
         $facility_id = (int)($defFac['id'] ?? 1);
     }
+    if ($billing_facility_id <= 0) {
+        $billing_facility_id = $facility_id;
+    }
 
     $pc_eid = sqlInsert(
         "INSERT INTO openemr_postcalendar_events SET " .
         "uuid = ?, pc_pid = ?, pc_catid = ?, pc_title = ?, " .
         "pc_hometext = ?, pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?, " .
-        "pc_duration = ?, pc_apptstatus = ?, pc_aid = ?, pc_facility = ?, " .
+        "pc_duration = ?, pc_apptstatus = ?, pc_aid = ?, pc_facility = ?, pc_billing_location = ?, " .
         "pc_informant = 1, pc_eventstatus = 1, pc_sharing = 1",
         [
             $uuid, $patient_id, $pc_catid, $pc_title, $hometext, $event_date,
             $start_time, $end_time, $duration_sec,
-            $status, $provider_id, $facility_id
+            $status, $provider_id, $facility_id, $billing_facility_id
         ]
     );
 
@@ -761,7 +778,7 @@ function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
 /**
  * Update an existing appointment from SIU^S13 data.
  */
-function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid = 5, $pc_title = 'Office Visit', $facility_id = 0, $ecw_raw = '')
+function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid = 5, $pc_title = 'Office Visit', $facility_id = 0, $ecw_raw = '', $billing_facility_id = 0)
 {
     $existing = null;
 
@@ -783,7 +800,7 @@ function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
 
     if (empty($existing['pc_eid'])) {
         // No existing appointment found — create instead
-        return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid, $pc_title, $facility_id, $ecw_raw);
+        return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id);
     }
 
     $pc_eid = $existing['pc_eid'];
@@ -799,14 +816,17 @@ function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
         $defFac      = sqlQuery("SELECT id FROM facility ORDER BY billing_location DESC, id ASC LIMIT 1");
         $facility_id = (int)($defFac['id'] ?? 1);
     }
+    if ($billing_facility_id <= 0) {
+        $billing_facility_id = $facility_id;
+    }
 
     sqlStatement(
         "UPDATE openemr_postcalendar_events SET " .
-        "pc_catid = ?, pc_title = ?, pc_facility = ?, " .
+        "pc_catid = ?, pc_title = ?, pc_facility = ?, pc_billing_location = ?, " .
         "pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?, pc_duration = ?, " .
         "pc_hometext = ?, pc_apptstatus = ?, pc_aid = ? " .
         "WHERE pc_eid = ?",
-        [$pc_catid, $pc_title, $facility_id, $event_date, $start_time, $end_time, $duration_sec, $hometext, $status, $provider_id, $pc_eid]
+        [$pc_catid, $pc_title, $facility_id, $billing_facility_id, $event_date, $start_time, $end_time, $duration_sec, $hometext, $status, $provider_id, $pc_eid]
     );
 
     EventAuditLogger::instance()->newEvent(
