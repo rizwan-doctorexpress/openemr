@@ -16,6 +16,7 @@ require_once("../globals.php");
 require_once("$srcdir/options.inc.php");
 
 use OpenEMR\Common\Acl\AclMain;
+use OpenEMR\Common\Crypto\CryptoGen;
 use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Twig\TwigContainer;
 use OpenEMR\Core\Header;
@@ -104,6 +105,10 @@ function onvalue($name)
     // lab_director is the id of the organization in the users table
     // except when it's not in the address book, then it's the name
     if (!empty($_POST['form_save'])) {
+        // Encrypt api_key_value before storing in DB
+        $api_key_raw = trim($_POST['form_api_key_value'] ?? '');
+        $api_key_to_save = !empty($api_key_raw) ? (new CryptoGen())->encryptStandard($api_key_raw) : '';
+
         $sets =
             "name = " . invalue('form_name') . ", " .
             "npi = " . invalue('form_npi') . ", " .
@@ -118,7 +123,7 @@ function onvalue($name)
             "login = " . invalue('form_login') . ", " .
             "password = " . invalue('form_password') . ", " .
             "api_key_name = " . invalue('form_api_key_name') . ", " .
-            "api_key_value = " . invalue('form_api_key_value') . ", " .
+            "api_key_value = '" . add_escape_custom($api_key_to_save) . "', " .
             "orders_path = " . invalue('form_orders_path') . ", " .
             "results_path = " . invalue('form_results_path') . ", " .
             "notes = " . invalue('form_notes') . ", " .
@@ -153,6 +158,14 @@ function onvalue($name)
     $row = array();
     if ($ppid) {
         $row = sqlQuery("SELECT * FROM procedure_providers WHERE ppid = ?", array($ppid));
+    }
+    // Decrypt api_key_value for display (stored encrypted in DB)
+    if (!empty($row['api_key_value'])) {
+        $ak_dec = (new CryptoGen())->decryptStandard($row['api_key_value']);
+        if ($ak_dec !== false) {
+            $row['api_key_value'] = $ak_dec;
+        }
+        // If $ak_dec is false the value is legacy plaintext — leave as-is
     }
 
     $ppid_active = $row['active'] ?? null;
@@ -400,7 +413,7 @@ function onvalue($name)
                                     <input type='text' name='form_api_key_name' id='form_api_key_name' maxlength='255' value='<?php echo attr($row['api_key_name'] ?? ''); ?>' placeholder='<?php echo xla('Enter Key Name'); ?>' class='form-control' />
                                 </div>
                                 <div class="col-sm-6">
-                                    <input type='text' name='form_api_key_value' id='form_api_key_value' maxlength='255' value='<?php echo attr($row['api_key_value'] ?? ''); ?>' placeholder='<?php echo xla('Enter Key Value'); ?>' class='form-control' />
+                                    <input type='password' name='form_api_key_value' id='form_api_key_value' maxlength='255' value='<?php echo attr($row['api_key_value'] ?? ''); ?>' placeholder='<?php echo xla('Enter Key Value'); ?>' class='form-control' />
                                 </div>
                             </div>
                         </div>

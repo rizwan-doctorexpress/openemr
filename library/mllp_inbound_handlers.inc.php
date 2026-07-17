@@ -524,8 +524,11 @@ function receive_hl7_siu($hl7)
 
         if ($sch) {
             $ecw_appt_id = $sch[1] ?? '';
-            // eCW puts appointment type text at SCH-8 (not SCH-7 = Appointment Reason)
-            $reason = mllp_hl7_decode($sch[8] ?? '');
+            // eCW puts appointment type text at SCH-8 (not SCH-7 = Appointment Reason).
+            // Extract first component only (before ^), then strip eCW's display-ordering
+            // prefixes: ** (top priority), * (high), . (mid), _ (low).
+            $appt_type_raw = explode($d2, $sch[8] ?? '')[0];
+            $reason        = trim(preg_replace('/^[*._]+/', '', mllp_hl7_decode($appt_type_raw)));
 
             // SCH-11: Timing — eCW sends compact startDT^endDT (YYYYMMDDHHMMSS^YYYYMMDDHHMMSS)
             // Original code read SCH[11] correctly but parsed wrong format (standard HL7 TQ
@@ -586,19 +589,111 @@ function receive_hl7_siu($hl7)
             }
         }
 
-        // Match provider from AIG segment (AIG-3: NPI^lname^fname)
+        // Match provider: AIG-3 (NPI^name), then AIP-3 (NPI^lname^fname), then PV1-7 (NPI^lname^fname).
+        // eCW often sends an empty NPI component (^Buys^Philip), so fall back to name matching.
         $provider_id = 0;
+        $prov_npi    = '';
+        $prov_lname  = '';
+        $prov_fname  = '';
+
         if (!empty($segments['AIG'])) {
-            $aig = $segments['AIG'][0];
-            $prov_parts = explode($d2, $aig[3] ?? '');
-            $prov_npi = $prov_parts[0] ?? '';
-            if (!empty($prov_npi)) {
-                $provrow = sqlQuery("SELECT id FROM users WHERE npi = ?", [$prov_npi]);
-                if (!empty($provrow['id'])) {
-                    $provider_id = (int)$provrow['id'];
-                }
+            $aig_parts = explode($d2, $segments['AIG'][0][3] ?? '');
+            $prov_npi  = trim($aig_parts[0] ?? '');
+        }
+        if (!empty($segments['AIP'])) {
+            $aip_parts = explode($d2, $segments['AIP'][0][3] ?? '');
+            if (empty($prov_npi)) {
+                $prov_npi = trim($aip_parts[0] ?? '');
+            }
+            $prov_lname = trim($aip_parts[1] ?? '');
+            $prov_fname = trim($aip_parts[2] ?? '');
+        }
+        if (empty($prov_lname) && !empty($segments['PV1'])) {
+            $pv1_prov = explode($d2, $segments['PV1'][0][7] ?? '');
+            if (empty($prov_npi)) {
+                $prov_npi = trim($pv1_prov[0] ?? '');
+            }
+            $prov_lname = trim($pv1_prov[1] ?? '');
+            $prov_fname = trim($pv1_prov[2] ?? '');
+        }
+
+        if (!empty($prov_npi)) {
+            $provrow = sqlQuery("SELECT id FROM users WHERE npi = ? AND active = 1 LIMIT 1", [$prov_npi]);
+            if (!empty($provrow['id'])) {
+                $provider_id = (int)$provrow['id'];
             }
         }
+        if ($provider_id === 0 && !empty($prov_lname)) {
+            $provrow = [];
+            if (!empty($prov_fname)) {
+                // Use LIKE so "Philip" matches "Philip W" (eCW may omit middle initial)
+                $provrow = sqlQuery(
+                    "SELECT id FROM users WHERE LOWER(lname) = LOWER(?) AND LOWER(fname) LIKE LOWER(?) AND active = 1 LIMIT 1",
+                    [$prov_lname, $prov_fname . '%']
+                );
+            }
+            if (empty($provrow['id'])) {
+                $provrow = sqlQuery(
+                    "SELECT id FROM users WHERE LOWER(lname) = LOWER(?) AND active = 1 LIMIT 1",
+                    [$prov_lname]
+                );
+            }
+            if (!empty($provrow['id'])) {
+                $provider_id = (int)$provrow['id'];
+            }
+        }
+
+        // Match facility from AIL-3 or PV1-3: format is "id^name" — match by name in facility table.
+        $facility_id   = 0;
+        $facility_name = '';
+        if (!empty($segments['AIL'])) {
+            $ail_loc       = explode($d2, $segments['AIL'][0][3] ?? '');
+            $facility_name = trim($ail_loc[1] ?? '');
+        }
+        if (empty($facility_name) && !empty($segments['PV1'])) {
+            $pv1_loc       = explode($d2, $segments['PV1'][0][3] ?? '');
+            $facility_name = trim($pv1_loc[1] ?? '');
+        }
+        if (!empty($facility_name)) {
+            $facrow = sqlQuery(
+                "SELECT id FROM facility WHERE LOWER(name) = LOWER(?) LIMIT 1",
+                [$facility_name]
+            );
+            if (!empty($facrow['id'])) {
+                $facility_id = (int)$facrow['id'];
+            }
+        }
+        if ($facility_id === 0) {
+            $defFac      = sqlQuery("SELECT id FROM facility ORDER BY billing_location DESC, id ASC LIMIT 1");
+            $facility_id = (int)($defFac['id'] ?? 1);
+        }
+
+        // Look up appointment category by name; fall back to catid=5 (Office Visit).
+        $pc_catid = 5;
+        if (!empty($reason)) {
+            $catrow = sqlQuery(
+                "SELECT pc_catid FROM openemr_postcalendar_categories WHERE LOWER(pc_catname) = LOWER(?) LIMIT 1",
+                [$reason]
+            );
+            if (!empty($catrow['pc_catid'])) {
+                $pc_catid = (int)$catrow['pc_catid'];
+            }
+        }
+        $pc_title = !empty($reason) ? $reason : 'Office Visit';
+
+        // Build raw eCW metadata string to preserve in hometext.
+        // Provider/facility FK lookups are best-effort — original names from eCW are always
+        // stored in hometext so data is never silently discarded, and the outbound SIU
+        // handler can use pc_title (appointment type) to round-trip the correct value back.
+        $ecw_meta_parts = [];
+        $ecw_prov_display = trim("$prov_fname $prov_lname");
+        if (!empty($ecw_prov_display)) {
+            $ecw_meta_parts[] = $ecw_prov_display;
+        }
+        if (!empty($facility_name)) {
+            $ecw_meta_parts[] = $facility_name;
+        }
+        $ecw_raw = implode(' | ', $ecw_meta_parts);
 
         // Handle based on event type
         if ($event_type === 'S15' || $event_type === 'S22') {
@@ -606,10 +701,10 @@ function receive_hl7_siu($hl7)
             return siu_cancel_appointment($ecw_appt_id, $patient_id);
         } elseif ($event_type === 'S13' || $event_type === 'S14') {
             // Modify — try to find and update existing appointment (S14 is eCW's alias for S13)
-            return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status);
+            return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw);
         } else {
             // S12 — create new appointment
-            return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status);
+            return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw);
         }
     } finally {
         $GLOBALS['_siu_receiving_in_progress'] = false;
@@ -619,27 +714,35 @@ function receive_hl7_siu($hl7)
 /**
  * Create a new appointment from SIU^S12 data.
  */
-function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status)
+function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid = 5, $pc_title = 'Office Visit', $facility_id = 0, $ecw_raw = '')
 {
     $uuid = (new UuidRegistry(['table_name' => 'openemr_postcalendar_events']))->createUuid();
 
-    // Store eCW appointment ID in hometext for cross-reference
+    // Store eCW appointment ID, type, and raw eCW provider/facility names in hometext.
+    // Raw names are preserved here even when FK lookups fail, so no eCW data is silently lost.
     $hometext = $reason;
     if (!empty($ecw_appt_id)) {
         $hometext = "[eCW:$ecw_appt_id] " . $reason;
     }
+    if (!empty($ecw_raw)) {
+        $hometext .= ' | ' . $ecw_raw;
+    }
+
+    if ($facility_id <= 0) {
+        $defFac      = sqlQuery("SELECT id FROM facility ORDER BY billing_location DESC, id ASC LIMIT 1");
+        $facility_id = (int)($defFac['id'] ?? 1);
+    }
 
     $pc_eid = sqlInsert(
         "INSERT INTO openemr_postcalendar_events SET " .
-        "uuid = ?, pc_pid = ?, pc_catid = 5, pc_title = 'Office Visit', " .
+        "uuid = ?, pc_pid = ?, pc_catid = ?, pc_title = ?, " .
         "pc_hometext = ?, pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?, " .
-        "pc_duration = ?, pc_apptstatus = ?, pc_aid = ?, " .
-        "pc_informant = 1, pc_eventstatus = 1, pc_sharing = 1, " .
-        "pc_facility = (SELECT id FROM facility ORDER BY billing_location DESC, id ASC LIMIT 1)",
+        "pc_duration = ?, pc_apptstatus = ?, pc_aid = ?, pc_facility = ?, " .
+        "pc_informant = 1, pc_eventstatus = 1, pc_sharing = 1",
         [
-            $uuid, $patient_id, $hometext, $event_date,
+            $uuid, $patient_id, $pc_catid, $pc_title, $hometext, $event_date,
             $start_time, $end_time, $duration_sec,
-            $status, $provider_id
+            $status, $provider_id, $facility_id
         ]
     );
 
@@ -658,7 +761,7 @@ function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
 /**
  * Update an existing appointment from SIU^S13 data.
  */
-function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status)
+function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid = 5, $pc_title = 'Office Visit', $facility_id = 0, $ecw_raw = '')
 {
     $existing = null;
 
@@ -680,7 +783,7 @@ function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
 
     if (empty($existing['pc_eid'])) {
         // No existing appointment found — create instead
-        return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status);
+        return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid, $pc_title, $facility_id, $ecw_raw);
     }
 
     $pc_eid = $existing['pc_eid'];
@@ -688,13 +791,22 @@ function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
     if (!empty($ecw_appt_id)) {
         $hometext = "[eCW:$ecw_appt_id] " . $reason;
     }
+    if (!empty($ecw_raw)) {
+        $hometext .= ' | ' . $ecw_raw;
+    }
+
+    if ($facility_id <= 0) {
+        $defFac      = sqlQuery("SELECT id FROM facility ORDER BY billing_location DESC, id ASC LIMIT 1");
+        $facility_id = (int)($defFac['id'] ?? 1);
+    }
 
     sqlStatement(
         "UPDATE openemr_postcalendar_events SET " .
+        "pc_catid = ?, pc_title = ?, pc_facility = ?, " .
         "pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?, pc_duration = ?, " .
         "pc_hometext = ?, pc_apptstatus = ?, pc_aid = ? " .
         "WHERE pc_eid = ?",
-        [$event_date, $start_time, $end_time, $duration_sec, $hometext, $status, $provider_id, $pc_eid]
+        [$pc_catid, $pc_title, $facility_id, $event_date, $start_time, $end_time, $duration_sec, $hometext, $status, $provider_id, $pc_eid]
     );
 
     EventAuditLogger::instance()->newEvent(

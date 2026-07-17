@@ -1,19 +1,23 @@
-# eCW ADT Outbound Integration (OpenEMR -> OIE -> eCW)
+# eCW ADT outbound Integration (eCW -> OIE -> OpenEMR)
+
+> **Last updated:** July 16, 2026
+>
+> **Status:** Tested end-to-end on Live Dev Server (dev-openemr.doctorsexpress.ky) with real eCW — working
 
 ## Overview
 
-This document covers the **ADT Outbound** interface — automatic HL7 ADT message generation and transmission from OpenEMR to eClinicalWorks (eCW) via OIE (Mirth Connect 4.5.2). When a patient is created or updated in OpenEMR, an ADT HL7 message is generated and pushed through MLLP to OIE, which forwards it to eCW.
+This document covers the **ADT Inbound** interface — receiving HL7 ADT messages from eClinicalWorks (eCW) via OIE (Mirth Connect 4.5.2) and creating or updating patient records in OpenEMR. When eCW registers or updates a patient, the ADT message flows through OIE CH-H channel to OpenEMR's MLLP listener, which processes the demographics and creates/updates the patient record.
 
-**Reference Spec**: eCW HL7 ADT Inbound Specifications (Jul 2025)
+**Reference Spec**: eCW HL7 ADT Outbound Specifications (Jul 2025)
 
 ### Supported Message Types
 
-| Event Type | Trigger | eCW Action |
-|------------|---------|------------|
-| `ADT^A04` | Patient created in OpenEMR | Register new patient in eCW |
-| `ADT^A08` | Patient updated in OpenEMR | Update patient demographics in eCW |
-| `ADT^A28` | (Alternate for A04) | Register new patient (alternate) |
-| `ADT^A31` | (Alternate for A08) | Update patient (alternate) |
+| Event Type | eCW Trigger | OpenEMR Action |
+|------------|-------------|----------------|
+| `ADT^A04` | Patient registered in eCW | Create new patient (or update if exists) |
+| `ADT^A08` | Patient demographics updated in eCW | Update existing patient (or create if not found) |
+| `ADT^A28` | (Alternate for A04) | Create new patient (alias for A04) |
+| `ADT^A31` | (Alternate for A08) | Update patient (alias for A08) |
 
 ---
 
@@ -22,82 +26,93 @@ This document covers the **ADT Outbound** interface — automatic HL7 ADT messag
 ### Architecture
 
 ```
-OpenEMR (Docker)              OIE (Docker)                    eCW / Test Receiver
+eCW / Test Sender             OIE (Docker)                    OpenEMR (Docker)
 +------------------+          +------------------+            +------------------+
-|  Patient Create  |  MLLP    |  CH-F Channel    |   MLLP    |                  |
-|  or Update       |--------->|  Source: :10005   |---------->|  eCW ADT Inbound |
-|                  |          |  Dest: :10006*    |           |  (port 10005)    |
-|  Port: internal  |          |                  |<----------|  ACK Response    |
+|  eCW ADT         |  MLLP    |  CH-H Channel    |   MLLP    |                  |
+|  Outbound        |--------->|  Source: :10006   |---------->|  MLLP Listener   |
+|  (port 10006)    |          |  Dest: :6661      |           |  (port 6661)     |
+|                  |<---------|  ACK Response     |<----------|  ACK Response    |
 +------------------+          +------------------+            +------------------+
-
-* Destination port 10006 is for local testing with dummy receiver.
-  Production destination: 10.7.106.3:10005 (real eCW server)
 ```
 
 ### Step-by-Step Flow
 
-1. **User creates or updates a patient** via OpenEMR UI or API
-2. `PatientService` dispatches `PatientCreatedEvent` (A04) or `PatientUpdatedEvent` (A08)
-3. **ADT push listener** catches the event (`adt_push_on_patient_created()` / `adt_push_on_patient_updated()`)
-4. **Guard checks**: `adt_push_enabled`? Valid `adt_push_provider_id`? Valid pid? Not an inbound re-push?
-5. `gen_hl7_adt()` builds the HL7 message — first tries **database template**, falls back to **hardcoded generator**
-6. `send_hl7_order()` transmits via **MLLP TCP** to the procedure provider endpoint (host.docker.internal:10005)
-7. **OIE CH-F channel** receives on port 10005, logs all segments, forwards to eCW (or test receiver)
-8. **eCW** (or test receiver) processes the message and returns an HL7 ACK
+1. **eCW creates or updates a patient** in their system
+2. **eCW sends ADT^A04 or ADT^A08** via MLLP TCP to OIE on port **10006**
+3. **OIE CH-H channel** receives the message on its TCP Listener
+4. **Source transformer** logs MSH/PID/PV1 details and stores raw HL7 in `channelMap`
+5. **Destination connector** forwards the raw HL7 via MLLP to OpenEMR at `host.docker.internal:6661`
+6. **OpenEMR MLLP listener** receives the message and routes ADT messages to `receive_hl7_adt()`
+7. **Patient matching**: pubpid (PID-2) first, then SSN+name+DOB, then PID-3 as internal pid
+8. **Create or update** patient record based on match result and event type
+9. **OpenEMR returns ACK** (AA = success, AE = error) back through the chain
+10. **OIE postprocessor** builds HL7 ACK and sends back to eCW
 
 ### Detailed Code Flow
 
 ```
-PatientService::insert() / update()
-  |-- dispatches PatientCreatedEvent / PatientUpdatedEvent
-       |
-       v
-  adt_push_on_patient_created/updated()          [library/adt_push_listener.php]
-       |
-       v
-  gen_hl7_adt($pid, $ppid, 'A04'/'A08', $out)   [interface/orders/gen_hl7_adt.inc.php]
-       |-- Tries: load_hl7_template('ADT^A04')   [library/hl7_template_engine.inc.php]
-       |-- If template found: build_adt_placeholders() -> resolve_hl7_template()
-       |-- If no template: hardcoded fallback generator
-       |
-       v
-  send_hl7_order($ppid, $hl7, 'adt_patient_push') [interface/orders/gen_hl7_order.inc.php]
-       |
-       v
-  MLLP TCP --> host.docker.internal:10005 (OIE CH-F)
-       |
-       v
-  OIE CH-F --> host.docker.internal:10006 (dummy receiver) or 10.7.106.3:10005 (eCW live)
+eCW sends ADT^A04/A08 via MLLP TCP
+  |
+  v
+OIE CH-H Channel (port 10006)
+  |-- Source transformer: logs segments, stores rawHL7 in channelMap
+  |-- Destination: MLLP TCP to host.docker.internal:6661
+  |-- Template: ${rawHL7} (forwards as-is, no transformation)
+  |
+  v
+OpenEMR MLLP Listener (port 6661)              [library/mllp_listener.php]
+  |-- mllp_dispatch() routes ADT messages
+  |
+  v
+receive_hl7_adt($hl7)                          [library/mllp_inbound_handlers.inc.php]
+  |-- Sets _adt_receiving_in_progress flag (loop prevention)
+  |-- parse_hl7_segments() → segments
+  |-- extract_pid_demographics() → patient data
+  |
+  v
+Patient Matching (3-tier priority)
+  |-- 1. pubpid match (PID-2 → patient_data.pubpid)
+  |-- 2. SSN + name + DOB + sex (via match_patient())
+  |-- 3. PID-3 as internal pid (fallback)
+  |
+  v
+Create or Update patient_data
+  |-- Match found → UPDATE demographics
+  |-- No match → INSERT new patient (create_patient_from_hl7)
+  |-- Ambiguous match (-1) → INSERT new, flag for review
+  |
+  v
+Return ACK (empty string = success → AA, error string → AE)
 ```
 
 ---
 
-## HL7 Message Format (eCW ADT Inbound Spec Aligned)
+## HL7 Message Format (eCW ADT Outbound Spec Aligned)
 
-### Complete Message Example (All Fields Populated)
+### Complete Message Example (ADT^A04 — New Patient)
 
 ```
-MSH|^~\&|OPENEMR|DE_FACILITY|ECW||20260616145311||ADT^A04|00000271453|T|2.4
-EVN|A04|20260616145311
-PID|1|27|27||Ripley^Ellen^L||19700720|F||White|426 Nostromo Drive^^Gateway Station^NY^10001||5554267890^ripley@weyland.corp|5554260001|English|single|||111223333|||Not Hispanic or Latino
-PV1|1|||||||0000000000^Urgent Care^Provider^||
+MSH|^~\&|ECW|ECW_FACILITY|OPENEMR|DE_FACILITY|20260616152030||ADT^A04|0000042152030|T|2.4
+EVN|A04|20260616152030
+PID|1|ECW-7779|42||Doe^Jane^M||19670502|F||White|123 High Way^^Westboro^MA^01581||(508)508-5085^test@example.com||English|single|||123456789|||Not Hispanic or Latino
+PV1|1|O||||||1234567890^Willis^Sam^M|7489456312^Test^Test^Test|
 ```
 
 ### ADT^A08 Example (Update — Same Format, Different Event Type)
 
 ```
-MSH|^~\&|OPENEMR|DE_FACILITY|ECW||20260616145317||ADT^A08|00000271453|T|2.4
-EVN|A08|20260616145317
-PID|1|27|27||Ripley^Ellen^L||19700720|F||White|1 Acheron Lane^^Hadley Hope^LV^42600||5559990000^ripley@weyland.corp|5554260001|English|single|||111223333|||Not Hispanic or Latino
-PV1|1|||||||0000000000^Urgent Care^Provider^||
+MSH|^~\&|ECW|ECW_FACILITY|OPENEMR|DE_FACILITY|20260616152045||ADT^A08|0000042152045|T|2.4
+EVN|A08|20260616152045
+PID|1|ECW-7779|42||Doe^Jane^M||19670502|F||White|456 New Address^^Boston^MA^02101||(617)555-1234^jane@newmail.com||English|married|||123456789|||Not Hispanic or Latino
+PV1|1|O||||||1234567890^Willis^Sam^M||
 ```
 
 ### Minimal Message Example (Only Required Fields)
 
 ```
-MSH|^~\&|OPENEMR|DE_FACILITY|ECW||20260616145314||ADT^A04|00000281453|T|2.4
-EVN|A04|20260616145314
-PID|1|28|28||Patient^Minimal^||20000615|M|||^^^^||8001112222|||||||||
+MSH|^~\&|ECW||OPENEMR||20260616152100||ADT^A04|0000099152100|T|2.4
+EVN|A04|20260616152100
+PID|1||99||Patient^Minimal^||20000615|M|||||(800)111-2222||||||||
 PV1|1|||||||||
 ```
 
@@ -116,109 +131,120 @@ PV1|1||TESTL^TESTLOCATION||||1234567890^Willis^Sam,M|7489456312^Test^Test^Test|7
 
 ### MSH - Message Header
 
-| Field | Position | eCW Spec | Required | Max Len | Our Value | Notes |
-|-------|----------|----------|----------|---------|-----------|-------|
-| Field Separator | MSH.00 | `\|` | R | 1 | `\|` | Always pipe |
-| Encoding Characters | MSH.01 | `^~\&` | R | 4 | `^~\&` | Standard HL7 |
-| Sending Application | MSH.02 | Vendor code | R | 15 | `OPENEMR` | From procedure_providers.send_app_id |
-| Sending Facility | MSH.03 | Site/practice | R | 20 | `DE_FACILITY` | From procedure_providers.send_fac_id |
-| Receiving Application | MSH.04 | `ECW` | O | 15 | `ECW` | From procedure_providers.recv_app_id |
-| Receiving Facility | MSH.05 | | O | 20 | (empty) | From procedure_providers.recv_fac_id |
-| Date/Time | MSH.06 | YYYYMMDDHHmmss | R | 26 | `20260616145311` | Current timestamp |
-| Security | MSH.07 | Not supported | N | - | (empty) | eCW ignores this field |
-| Message Type | MSH.08 | ADT^A04/A08 | R | 7 | `ADT^A04` | Event type |
-| Message Control ID | MSH.09 | Unique ID | R | 20 | `00000271453` | Max 11 chars, pid+time |
-| Processing ID | MSH.10 | P/T/D | R | 3 | `T` | T=Test, P=Production |
-| Version ID | MSH.11 | 2.3/2.4/2.5 | R | 8 | `2.4` | eCW supports 2.3-2.5 |
+| Field | Position | Required | Max Len | Description |
+|-------|----------|----------|---------|-------------|
+| Field Separator | MSH.00 | R | 1 | Always `\|` |
+| Encoding Characters | MSH.01 | R | 4 | `^~\&` |
+| Sending Application | MSH.02 | R | 15 | eCW vendor code (e.g., `1100`, `ECW`) |
+| Sending Facility | MSH.03 | O | 20 | eCW facility ID |
+| Receiving Application | MSH.04 | O | 15 | `OPENEMR` |
+| Receiving Facility | MSH.05 | O | 20 | Our facility ID |
+| Date/Time | MSH.06 | R | 26 | `YYYYMMDDHHmmss` |
+| Security | MSH.07 | N | - | Not supported |
+| Message Type | MSH.08 | R | 7 | `ADT^A04` / `ADT^A08` / `ADT^A28` / `ADT^A31` |
+| Message Control ID | MSH.09 | R | 20 | Unique message ID |
+| Processing ID | MSH.10 | R | 3 | `T` (Test) or `P` (Production) |
+| Version ID | MSH.11 | R | 8 | `2.4` (eCW supports 2.3-2.5) |
 
 ### EVN - Event Type
 
-| Field | Position | Required | Our Value | Notes |
-|-------|----------|----------|-----------|-------|
-| Event Type Code | EVN.01 | R | `A04` or `A08` | Matches MSH.08 trigger |
-| Recorded Date/Time | EVN.02 | R | `20260616145311` | Same as MSH.06 |
+| Field | Position | Required | Description |
+|-------|----------|----------|-------------|
+| Event Type Code | EVN.01 | R | `A04`, `A08`, `A28`, or `A31` |
+| Recorded Date/Time | EVN.02 | R | Same as MSH.06 |
 
 ### PID - Patient Identification
 
-| Field | Position | eCW Spec | Required | Max Len | Our Value | Notes |
-|-------|----------|----------|----------|---------|-----------|-------|
-| Set ID | PID.01 | 1 | O | 4 | `1` | Always 1 |
-| eCW Account Number | PID.02 | eCW MRN | **R** | 20 | `27` (pubpid) | **How eCW identifies the patient** |
-| External Patient ID | PID.03 | Vendor MRN | **R** | 30 | `27` (pid) | Our OpenEMR internal ID |
-| Alternate ID | PID.04 | | N | - | (empty) | Not supported |
-| Patient Name | PID.05 | Last^First^MI | **R** | 48 | `Ripley^Ellen^L` | Always 3 components |
-| Mother's Maiden | PID.06 | | N | - | (empty) | Not supported |
-| Date of Birth | PID.07 | YYYYMMDD | O | 26 | `19700720` | 8-digit date |
-| Sex | PID.08 | F/M/U | O | 1 | `F` | hl7Sex() converts |
-| Patient Alias | PID.09 | | N | - | (empty) | Not supported |
-| Race | PID.10 | Race text | O | 50 | `White` | From patient_data.race |
-| Address | PID.11 | Addr1^^City^State^ZIP | O | 250 | `426 Nostromo Drive^^Gateway Station^NY^10001` | 5 components |
-| County Code | PID.12 | | N | - | (empty) | Not supported |
-| Phone + Email | PID.13 | Phone^Email | O | 30+255 | `5554267890^ripley@weyland.corp` | **Phone: 10 digits only, no formatting** |
-| Phone Business | PID.14 | Phone | O | 30 | `5554260001` | **10 digits only** |
-| Primary Language | PID.15 | Language text | O | 60 | `English` | From patient_data.language |
-| Marital Status | PID.16 | Status text | O | 250 | `single` | From patient_data.status |
-| Religion | PID.17 | | N | - | (empty) | Not supported |
-| Account Number | PID.18 | | N | - | (empty) | Not used |
-| SSN | PID.19 | 9 digits | O | 30 | `111223333` | **Digits only, no dashes** |
-| Driver's License | PID.20 | | N | - | (empty) | Not supported |
-| Mother's Identifier | PID.21 | | N | - | (empty) | Not supported |
-| Ethnicity | PID.22 | Ethnicity text | O | 250 | `Not Hispanic or Latino` | From patient_data.ethnicity |
+| Field | Position | Required | Max Len | OpenEMR Mapping | Notes |
+|-------|----------|----------|---------|-----------------|-------|
+| Set ID | PID.01 | O | 4 | (ignored) | Always `1` |
+| eCW Account Number | PID.02 | **R** | 20 | `pubpid` | **Primary patient identifier — how we match patients** |
+| External Patient ID | PID.03 | O | 30 | `ext_pid` (fallback match) | eCW Vendor MRN |
+| Alternate ID | PID.04 | N | - | (ignored) | Not used |
+| Patient Name | PID.05 | **R** | 48 | `lname^fname^mname` | Last^First^MI |
+| Mother's Maiden | PID.06 | N | - | (ignored) | Not used |
+| Date of Birth | PID.07 | O | 26 | `DOB` | `YYYYMMDD` → stored as `YYYY-MM-DD` |
+| Sex | PID.08 | O | 1 | `sex` | `M`/`F`/`Male`/`Female` → stored as `Male`/`Female` |
+| Patient Alias | PID.09 | N | - | (ignored) | Not used |
+| Race | PID.10 | O | 50 | `race` | Race text (e.g., `White`) |
+| Address | PID.11 | O | 250 | `street^^city^state^postal_code` | 5 components |
+| County Code | PID.12 | N | - | (ignored) | Not used |
+| Phone + Email | PID.13 | O | 255 | `phone_home^email` | Phone normalized to `(NNN) NNN-NNNN` |
+| Phone Business | PID.14 | O | 30 | `phone_biz` | Normalized to `(NNN) NNN-NNNN` |
+| Primary Language | PID.15 | O | 60 | `language` | Language text (e.g., `English`) |
+| Marital Status | PID.16 | O | 250 | `status` | Maps to `patient_data.status` |
+| Religion | PID.17 | N | - | (ignored) | Not used |
+| Account Number | PID.18 | N | - | (ignored) | Not used |
+| SSN | PID.19 | O | 30 | `ss` | Digits or dashes → stored as `NNN-NN-NNNN` |
+| Driver's License | PID.20 | N | - | (ignored) | Not used |
+| Mother's Identifier | PID.21 | N | - | (ignored) | Not used |
+| Ethnicity | PID.22 | O | 250 | `ethnicity` | Ethnicity text |
 
 ### PV1 - Patient Visit
 
-| Field | Position | eCW Spec | Required | Our Value | Notes |
-|-------|----------|----------|----------|-----------|-------|
-| Set ID | PV1.01 | 1 | O | `1` | Always 1 |
-| Patient Class | PV1.02 | Not supported | N | (empty) | **eCW says "Not supported"** |
-| Location | PV1.03 | Code^Desc | O | (empty) | Optional, not sent |
-| Admission Type | PV1.04 | Not supported | N | (empty) | |
-| Preadmit Number | PV1.05 | Not supported | N | (empty) | |
-| Prior Location | PV1.06 | Not supported | N | (empty) | |
-| Attending Provider | PV1.07 | NPI^Last^First^MI | O | `0000000000^Urgent Care^Provider^` | From patient_data.providerID JOIN users |
-| Referring Provider | PV1.08 | NPI^Last^First^MI | O | (empty or populated) | From patient_data.ref_providerID JOIN users |
-| Rendering Provider | PV1.09 | NPI^Last^First^MI | O | (empty) | Not currently populated |
-
-**Provider format**: When a provider is assigned, outputs `NPI^LastName^FirstName^MiddleName`. When no provider is assigned, the field is completely empty (not `^^^`).
+| Field | Position | Required | Description |
+|-------|----------|----------|-------------|
+| Set ID | PV1.01 | O | Always `1` |
+| Patient Class | PV1.02 | N | Not currently used for inbound |
+| Attending Provider | PV1.07 | O | `NPI^Last^First^MI` (not currently mapped to OpenEMR provider) |
+| Referring Provider | PV1.08 | O | `NPI^Last^First^MI` (not currently mapped) |
 
 ---
 
 ## Patient Identification Strategy (PID-2 / PID-3)
 
-This is critical for understanding how eCW matches patients between systems.
+### Matching Priority
 
-### Current Mapping
+The inbound ADT handler uses a 3-tier matching strategy:
 
-| Field | What We Send | OpenEMR Source | Purpose |
-|-------|-------------|----------------|---------|
-| PID-2 | `pubpid` | patient_data.pubpid | **eCW uses this as their patient MRN** |
-| PID-3 | `pid` | patient_data.pid | **eCW stores this as our vendor MRN** |
+| Priority | Method | Source | Description |
+|----------|--------|--------|-------------|
+| 1 | `pubpid` match | PID-2 | SELECT pid FROM patient_data WHERE pubpid = ? |
+| 2 | SSN + name + DOB + sex | PID-19, PID-5, PID-7, PID-8 | Uses `match_patient()` from `receive_hl7_results.inc.php` |
+| 3 | Internal pid | PID-3 | SELECT pid FROM patient_data WHERE pid = ? (fallback) |
 
-### How eCW Identifies Patients
+### How It Works
 
-**On ADT^A04 (New Patient)**:
-1. eCW receives PID-2 value (e.g., `27`)
-2. eCW creates a new patient record with this as their account number
-3. PID-3 (`27`) is stored as the external/vendor MRN for cross-reference
+**On ADT^A04/A28 (New Patient)**:
+1. Try to match existing patient using 3-tier priority
+2. If match found → update demographics (patient already exists, even though eCW says "new")
+3. If no match → create new patient with all PID demographics
+4. If ambiguous match (-1) → create new, log warning for manual review
 
-**On ADT^A08 (Update)**:
-1. eCW receives PID-2 value (e.g., `27`)
-2. eCW looks up the patient by this account number
-3. If found, updates the demographics with data from the message
-4. If not found, may reject or create new (depends on eCW configuration)
+**On ADT^A08/A31 (Update)**:
+1. Try to match existing patient using 3-tier priority
+2. If match found → update demographics
+3. If no match → create new patient (patient may not exist yet in OpenEMR)
 
-### Future Bidirectional Mapping
+### Bidirectional Mapping
 
-When the inbound ADT channel (CH-H) is built, the flow will be:
+When combined with the ADT Outbound channel:
 
 ```
-Initial A04 outbound:  PID|1|27|27||...        (pubpid=pid, no eCW MRN yet)
-eCW responds (inbound): PID|1|50001|27||...    (eCW assigns MRN 50001)
-                                                We store pubpid=50001
-Future A08 outbound:    PID|1|50001|27||...    (now eCW can match on their MRN)
+eCW registers patient "John Smith" (eCW Account: ECW-5001)
+  ↓
+ADT^A04 inbound with PID-2=ECW-5001
+  ↓
+OpenEMR creates patient pid=33, pubpid=ECW-5001
+  ↓
+OpenEMR updates this patient later
+  ↓
+ADT^A08 outbound with PID-2=ECW-5001, PID-3=33
+  ↓
+eCW matches on their Account Number ECW-5001
 ```
 
-**Note**: We do NOT send UUIDs in ADT messages. HL7 ADT uses numeric MRN identifiers. UUIDs are OpenEMR-internal only.
+### Re-push Prevention
+
+The ADT handler sets `$GLOBALS['_adt_receiving_in_progress'] = true` before modifying patient data. The outbound ADT push listener checks this flag and skips sending when it's set, preventing infinite loops:
+
+```
+eCW → OIE → OpenEMR (receive_hl7_adt sets flag)
+                 ↓
+            patient_data UPDATE (triggers PatientUpdatedEvent)
+                 ↓
+            adt_push_listener checks flag → SKIP (no outbound push)
+```
 
 ---
 
@@ -226,213 +252,164 @@ Future A08 outbound:    PID|1|50001|27||...    (now eCW can match on their MRN)
 
 ### Core Files
 
-#### 1. `interface/orders/gen_hl7_adt.inc.php` (MODIFIED - Major Rewrite)
+#### 1. `library/mllp_inbound_handlers.inc.php` (MODIFIED)
 
-The HL7 ADT message generator, aligned with eCW ADT Inbound spec.
+The main ADT inbound processing handler.
 
-**Key function**: `gen_hl7_adt($pid, $ppid, $event_type, &$out)`
-- Expanded SQL query with JOINs to `users` table for attending + referring provider info
-- First tries database template via `load_hl7_template()`, then falls back to hardcoded generator
-- Both paths produce identical eCW-compliant output
+**Key functions**:
 
-**Helper functions added**:
-- `hl7SSNRaw($s)` — Strips SSN to 9 digits only (eCW format: `999999999` not `999-99-9999`)
-- `hl7PhoneDigits($s)` — Strips phone to 10 digits only (eCW format: `5085085085` not `(508)508-5085`). Handles 11-digit numbers with leading `1` country code.
-- `hl7Provider($pdrow, $prefix)` — Formats provider as `NPI^Last^First^MI` or returns empty string when no provider assigned
+| Function | Purpose |
+|----------|---------|
+| `receive_hl7_adt($hl7)` | Main entry point — parses, matches patient, creates/updates |
+| `extract_pid_demographics($pid, $d2)` | Extracts all PID fields into OpenEMR-compatible array |
+| `create_patient_from_hl7($patient)` | INSERTs new patient with all demographics |
+| `adt_normalize_phone($phone)` | Normalizes phone to `(NNN) NNN-NNNN` format |
+| `adt_normalize_ssn($ss)` | Normalizes SSN to `NNN-NN-NNNN` format |
+| `parse_hl7_segments($hl7)` | Generic HL7 parser (shared by ADT/SIU/DFT handlers) |
 
-**SQL query** (expanded from original):
-```sql
-SELECT pd.pid, pd.pubpid, pd.fname, pd.lname, pd.mname, pd.DOB, pd.ss,
-       pd.phone_home, pd.phone_biz, pd.sex, pd.street, pd.city, pd.state, pd.postal_code,
-       pd.race, pd.ethnicity, pd.email, pd.language, pd.status,
-       pd.providerID, pd.ref_providerID,
-       u_att.npi AS att_npi, u_att.lname AS att_lname, u_att.fname AS att_fname, u_att.mname AS att_mname,
-       u_ref.npi AS ref_npi, u_ref.lname AS ref_lname, u_ref.fname AS ref_fname, u_ref.mname AS ref_mname
-FROM patient_data pd
-LEFT JOIN users u_att ON u_att.id = pd.providerID
-LEFT JOIN users u_ref ON u_ref.id = pd.ref_providerID
-WHERE pd.pid = ?
+**Data normalization on inbound**:
+- Phone: `5085085085` or `(508)508-5085` → stored as `(508) 508-5085`
+- SSN: `123456789` or `123-45-6789` → stored as `123-45-6789`
+- Sex: `M`/`MALE` → `Male`, `F`/`FEMALE` → `Female`
+- DOB: `19670502` → `1967-05-02`
+
+Note: This is the **opposite** of outbound normalization. Outbound strips formatting for eCW (digits only). Inbound adds formatting for OpenEMR display.
+
+**Updatable fields** (only non-empty values are updated):
+```
+fname, lname, mname, DOB, sex, street, city, state, postal_code,
+phone_home, phone_biz, ss, pubpid, email, race, ethnicity, language, status
 ```
 
-**Changes from original version**:
-- MSH-8 (Security): Now empty (was potentially populated). eCW says "Not supported"
-- MSH-12 (Version): Changed from `2.3` to `2.4`
-- PID-5: Always 3 components `Last^First^MI` (was 2 components)
-- PID-10: Added race
-- PID-13: Phone as 10 digits only + email component (`5554267890^email@test.com`)
-- PID-14: Phone business as 10 digits only
-- PID-15: Added language
-- PID-16: Added marital status
-- PID-19: SSN as 9 digits only (no dashes)
-- PID-22: Added ethnicity
-- PV1-2: Empty (was `O`). eCW says "Not supported"
-- PV1-7: Added attending provider `NPI^Last^First^MI` (was empty)
-- PV1-8: Added referring provider `NPI^Last^First^MI` (was empty)
+#### 2. `library/mllp_listener.php` (NOT MODIFIED)
 
-#### 2. `library/adt_push_listener.php` (MODIFIED - Bug Fix)
-
-Event listener for patient create/update events.
-
-**Bug fixed**: `PatientUpdatedEvent::getNewPatientData()` returns `[0 => [...]]` (ProcessingResult format) when called from the UUID-based `PatientService::update()` method, but returns a flat array from `databaseUpdate()`. The listener now handles both formats:
+Long-running PHP CLI daemon on port 6661 inside the OpenEMR Docker container. Routes ADT messages to `receive_hl7_adt()` via:
 
 ```php
-$newData = $event->getNewPatientData();
-if (isset($newData[0]) && is_array($newData[0])) {
-    $newData = $newData[0];  // Unwrap ProcessingResult array
-}
-$pid = $newData['pid'] ?? 0;
-```
-
-Without this fix, ADT^A08 (update) messages silently fail because `$newData['pid']` is null.
-
-#### 3. `library/hl7_template_engine.inc.php` (MODIFIED - New Placeholders)
-
-Added new placeholders in `build_adt_placeholders()` for eCW spec compliance:
-
-**New patient placeholders**:
-| Placeholder | Description | Format |
-|-------------|-------------|--------|
-| `{patient.phone_home_raw}` | Home phone digits only | `5554267890` |
-| `{patient.phone_biz_raw}` | Business phone digits only | `5554260001` |
-| `{patient.phone_email}` | Composite phone^email | `5554267890^email@test.com` (no trailing `^` when no email) |
-| `{patient.ss_raw}` | SSN digits only | `111223333` |
-| `{patient.email}` | Email address | `ripley@weyland.corp` |
-| `{patient.race}` | Race | `White` |
-| `{patient.ethnicity}` | Ethnicity | `Not Hispanic or Latino` |
-| `{patient.language}` | Primary language | `English` |
-| `{patient.marital_status}` | Marital status | `single` |
-
-**New provider placeholders**:
-| Placeholder | Description | Format |
-|-------------|-------------|--------|
-| `{provider.att_npi}` | Attending NPI | `1234567890` |
-| `{provider.att_lname}` | Attending last name | `Willis` |
-| `{provider.att_fname}` | Attending first name | `Sam` |
-| `{provider.att_mname}` | Attending middle name | `M` |
-| `{provider.att_full}` | **Composite attending** | `1234567890^Willis^Sam^M` or empty |
-| `{provider.ref_npi}` | Referring NPI | |
-| `{provider.ref_lname}` | Referring last name | |
-| `{provider.ref_fname}` | Referring first name | |
-| `{provider.ref_mname}` | Referring middle name | |
-| `{provider.ref_full}` | **Composite referring** | `NPI^Last^First^MI` or empty |
-
-The `{provider.att_full}` and `{provider.ref_full}` composite placeholders are critical — they return a properly formatted provider string when a provider is assigned, or an empty string when not. This prevents the `^^^` problem that occurred when individual placeholder tokens with hardcoded `^` separators were used.
-
-#### 4. `library/globals.inc.php` (MODIFIED - Previously)
-
-Global settings in Admin > Globals > Connectors:
-
-| Setting | Type | Default | Description |
-|---------|------|---------|-------------|
-| `adt_push_enabled` | bool | `0` | Enable/disable ADT push |
-| `adt_push_provider_id` | text | `''` | Procedure provider ppid for ADT endpoint |
-| `adt_push_template_id` | text | `''` | Template ID override (empty = use default) |
-
-#### 5. `src/Services/PatientService.php` (READ ONLY - No Changes in This Phase)
-
-Registers ADT push listeners in constructor:
-```php
-static $adtListenerRegistered = false;
-if (!$adtListenerRegistered && !empty($GLOBALS['adt_push_enabled'])) {
-    require_once($GLOBALS['fileroot'] . "/library/adt_push_listener.php");
-    $this->getEventDispatcher()->addListener(
-        PatientCreatedEvent::EVENT_HANDLE, 'adt_push_on_patient_created'
-    );
-    $this->getEventDispatcher()->addListener(
-        PatientUpdatedEvent::EVENT_HANDLE, 'adt_push_on_patient_updated'
-    );
-    $adtListenerRegistered = true;
+if (stripos($msg_type, 'ADT') !== false) {
+    require_once($srcdir . '/mllp_inbound_handlers.inc.php');
+    $errmsg = receive_hl7_adt($hl7);
 }
 ```
 
-Events are dispatched at:
-- Line 181: `PatientCreatedEvent` after `insertPatient()`
-- Line 267: `PatientUpdatedEvent` after `databaseUpdate()` (flat array format)
-- Line 330: `PatientUpdatedEvent` after `update()` by UUID (ProcessingResult format — wrapped array)
+**Custom error handler** (lines 112-119): Converts E_ALL PHP warnings/notices to `ErrorException`. This means any PHP notice during message processing (like an undefined array key) becomes a caught exception and returns an AE response instead of a corrupted patient record.
 
----
-
-## Database Configuration
-
-### HL7 Message Templates
-
-Templates are stored in `hl7_message_templates` table and take priority over the hardcoded fallback.
-
-**ADT^A04 Template (ID=2)**:
-```
-MSH|^~\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4\r
-EVN|{event.type}|{sys.timestamp}\r
-PID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}\r
-PV1|1|||||||{provider.att_full}|{provider.ref_full}|\r
+**Starting the listener**:
+```bash
+docker exec -d development-easy-openemr-1 \
+  php /var/www/localhost/htdocs/openemr/library/mllp_listener.php
 ```
 
-**ADT^A08 Template (ID=6)**: Same body as A04 — the `{event.type}` placeholder resolves to `A08`.
+**Checking if listener is running**:
+```bash
+docker exec development-easy-openemr-1 ps aux | grep mllp_listener
+```
 
-**Important flags**: Both templates must have `is_default = 1` and `active = 1`.
+#### 3. `interface/orders/receive_hl7_results.inc.php` (NOT MODIFIED)
 
-### Procedure Provider Configuration (ppid=2)
+Contains `match_patient()` function used by the ADT handler for SSN-based patient matching.
 
-| Field | Value |
-|-------|-------|
-| Name | `eCW ADT Outbound` |
-| Protocol | `MLLP` |
-| Remote Host | `host.docker.internal` |
-| Remote Port | `10005` |
-| send_app_id | `OPENEMR` |
-| send_fac_id | `DE_FACILITY` |
-| recv_app_id | `ECW` |
-| recv_fac_id | (empty) |
-| DorP | `T` (Test) |
-
-### Global Settings
-
-| Setting | Value |
-|---------|-------|
-| `adt_push_enabled` | `1` |
-| `adt_push_provider_id` | `2` |
-| `adt_push_template_id` | (empty — uses default template by message_type) |
+**Important**: `match_patient()` at line 486 accesses `$ptarr['sex']` — the ADT handler must include `'sex'` in the array passed to this function (see Bugs section).
 
 ---
 
 ## OIE Channel Configuration
 
-### CH-F: ADT Patient Push
+### CH-H: ADT Inbound from eCW
 
-**File**: `oie/channels/CH-F_MLLP_ADT_Patient_OpenEMR_Receiver.xml`
+**File**: `oie/channels/CH-H_MLLP_ADT_Inbound_eCW_Receiver.xml`
 
 | Property | Value |
 |----------|-------|
-| Channel ID | `ch-f-mllp-adt-patient-openemr` |
-| Channel Name | `CH-F_MLLP_ADT_Patient_OpenEMR_Receiver` |
-| Source | TCP Listener (MLLP) on port **10005** |
-| Destination Host | `host.docker.internal` (test) / `10.7.106.3` (prod) |
-| Destination Port | `10006` (test receiver) / `10005` (prod eCW) |
+| Channel ID | `ch-h-mllp-adt-inbound-ecw` |
+| Channel Name | `CH-H_MLLP_ADT_Inbound_eCW_Receiver` |
+| Source | TCP Listener (MLLP) on port **10006** |
+| Destination Host | `host.docker.internal` |
+| Destination Port | `6661` (OpenEMR MLLP listener) |
 | Data Type | HL7V2 |
-| Queue | Enabled (retry 3x, 5s interval) |
+| Queue | Disabled |
+| Retry Count | 3 |
+| Initial State | STARTED |
 
-**Source transformer**: Logs MSH (type, control ID, sending/receiving apps), EVN (event type), PID (full demographics), PV1 (patient class, providers).
+### Source Transformer
 
-**Response transformer**: Parses ACK from eCW — logs AA (accepted), AE (error), AR (rejected).
+Logs all inbound message details using raw string parsing (no Mirth HL7 model):
+
+```javascript
+// Parses MSH: message type, control ID, sending/receiving apps
+// Parses PID: patient name, pubpid (PID-2), ext_pid (PID-3), DOB, sex
+// Parses PV1: attending and referring providers
+// Stores rawHL7 in channelMap for forwarding
+channelMap.put('rawHL7', rawMsg);
+channelMap.put('msgCtrlId', msgCtrlId);
+channelMap.put('trigEvent', trigEvent);
+```
+
+**No transformation is performed** — ADT messages are forwarded as-is to OpenEMR. This differs from CH-N (Progress Notes) which transforms ORU→MDM.
+
+### Destination Connector
+
+- **Type**: TCP Sender (MLLP)
+- **Remote Address**: `host.docker.internal` (local dev) / `dev-openemr.doctorsexpress.ky` (prod)
+- **Remote Port**: `6661`
+- **Template**: `${rawHL7}` (raw HL7 from channelMap)
+- **Send timeout**: 30000ms
+- **Response timeout**: 30000ms
+
+### Response Transformer
+
+Logs OpenEMR's ACK response (AA/AE/AR and raw message content).
+
+### Postprocessor (ACK back to eCW)
+
+Builds a custom HL7 ACK to return to the sender:
+
+```javascript
+// Checks destination result via responseMap.get('d1')
+// If destination SENT → AA (Accepted)
+// If destination ERROR → AE (Application Error)
+// Builds ACK with MSH + MSA segments
+// Sets as Postprocessor response
+var ackResp = new com.mirth.connect.userutil.Response(new java.lang.String(ack));
+ackResp.setStatus(com.mirth.connect.userutil.Status.SENT);
+responseMap.put('Postprocessor', ackResp);
+```
+
+### Critical XML Structure Requirements
+
+The CH-H channel XML **must** follow the exact structure of the working CH-N channel. Deviating from this structure causes OIE JavaScript compiler errors:
+
+| Requirement | Correct | Incorrect |
+|-------------|---------|-----------|
+| Source `<pluginProperties>` | `<pluginProperties/>` (empty) | Full `<com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties>` |
+| `<transmissionModeProperties>` | No `version` attribute | `version="4.5.2"` |
+| Destination `<queueEnabled>` | `false` | `true` |
+| Destination `<sendFirst>` | `false` | `true` |
+| Destination `<serverMode>` | `false` | `true` |
+| Destination `<maxConnections>` | Empty (`<maxConnections></maxConnections>`) | Numeric value |
 
 ### Docker Port Mapping
 
 In `healthcare_setup/docker-compose.yml`:
 ```yaml
 ports:
-  - "10005:10005"   # CH-F ADT outbound
+  - "10006:10006"   # CH-H: eCW ADT inbound to OpenEMR
 ```
 
 ### Importing and Deploying the Channel
 
 ```bash
+# Copy channel XML into OIE container (avoids path-with-spaces issues)
+docker cp /path/to/CH-H_MLLP_ADT_Inbound_eCW_Receiver.xml oie:/tmp/ch-h.xml
+
 # Import channel
-curl -sk -u admin:admin \
+docker exec oie curl -sk -u admin:admin \
   -H "X-Requested-With: OpenAPI" \
   -H "Content-Type: application/xml" \
   -X POST "https://localhost:8443/api/channels" \
-  -d @oie/channels/CH-F_MLLP_ADT_Patient_OpenEMR_Receiver.xml
+  --data-binary @/tmp/ch-h.xml
 
-# Deploy channel
+# Deploy all channels
 curl -sk -u admin:admin \
   -H "X-Requested-With: OpenAPI" \
   -H "Content-Type: application/json" \
@@ -450,353 +427,395 @@ curl -sk -u admin:admin \
 
 ## Testing
 
-### Test Receiver Script
+### Test Sender Script
 
-**File**: `docker/development-easy/test_ecw_adt_receiver.py`
+**File**: `docker/development-easy/test_ecw_adt_sender.py`
 
-A Python MLLP receiver that simulates eCW's ADT inbound interface. Parses and displays all received ADT messages, returns proper HL7 ACK responses.
+A Python MLLP sender that simulates eCW's ADT outbound interface. Builds eCW-format ADT messages and sends them via MLLP.
 
 ```bash
-# Start the test receiver on port 10006 (where OIE CH-F forwards to):
-python3 -u /Users/apple/Desktop/openemr/docker/development-easy/test_ecw_adt_receiver.py --port 10006
+# Send ADT^A04 (new patient) through OIE CH-H:
+python3 test_ecw_adt_sender.py --host localhost --port 10006 --event A04 \
+    --pubpid ECW-7779 --pid 42 --name "Doe^Jane^M" --dob 19670502 --sex F \
+    --ssn 123456789 --phone "(508)508-5085" --email "test@example.com" \
+    --address "123 High Way^^Westboro^MA^01581" \
+    --race White --ethnicity "Not Hispanic or Latino" \
+    --language English --marital single
 
-# Options:
-#   --port 10006       Port to listen on
-#   --host 0.0.0.0     Bind address
-#   --ack-code AE      Simulate error responses (AA/AE/AR)
+# Send ADT^A08 (update) through OIE CH-H:
+python3 test_ecw_adt_sender.py --host localhost --port 10006 --event A08 \
+    --pubpid ECW-7779 --pid 42 --name "Doe^Jane^M" \
+    --phone "(617)555-1234" --address "456 New Address^^Boston^MA^02101"
+
+# Send directly to OpenEMR MLLP listener (bypass OIE):
+python3 test_ecw_adt_sender.py --host localhost --port 6661 --event A04 \
+    --pubpid TEST-001 --name "Direct^Test^A"
+
+# Send with minimal fields:
+python3 test_ecw_adt_sender.py --host localhost --port 10006 --event A04 \
+    --name "Minimal^Patient" --dob 20000615 --sex M
 ```
+
+**Script options**:
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--host` | `localhost` | Target host |
+| `--port` | `6672` | Target port (**use 10006 for OIE CH-H, 6661 for direct**) |
+| `--event` | `A04` | ADT event type (A04/A08/A11/A28/A31) |
+| `--pid` | `42` | Patient internal ID |
+| `--pubpid` | (same as pid) | eCW Account Number (maps to PID-2) |
+| `--name` | `Doe^Jane^M` | Patient name (Last^First^MI) |
+| `--dob` | `19670502` | Date of birth (YYYYMMDD) |
+| `--sex` | `F` | Sex (M/F/U) |
+| `--ssn` | `123456789` | SSN (digits only) |
+| `--phone` | `(508)508-5085` | Home phone |
+| `--email` | `test@example.com` | Email address |
+| `--address` | `123 High Way^^Westboro^MA^01581` | Address (Addr1^Addr2^City^State^ZIP) |
+| `--race` | `White` | Race |
+| `--ethnicity` | (empty) | Ethnicity |
+| `--language` | `English` | Primary language |
+| `--marital` | (empty) | Marital status |
+| `--att-provider` | `1234567890^Willis^Sam^M` | Attending provider |
 
 ### Testing ADT^A04 (Create Patient)
 
-1. Start the test receiver: `python3 -u test_ecw_adt_receiver.py --port 10006`
-2. Ensure OIE CH-F channel is deployed and STARTED
-3. Create a new patient in OpenEMR UI (fill in all demographic fields for a complete message)
-4. The receiver will display the parsed ADT^A04 message
+1. Ensure OIE CH-H channel is deployed and STARTED
+2. Ensure OpenEMR MLLP listener is running on port 6661
+3. Run the sender script with `--port 10006`
+4. Verify ACK response shows `AA`
+5. Check patient was created in OpenEMR:
+   ```bash
+   docker exec development-easy-openemr-1 mysql -u root -proot_password_123 openemr \
+     -e "SELECT pid, pubpid, fname, lname, DOB, sex, phone_home, email, race, ethnicity, language, status FROM patient_data ORDER BY pid DESC LIMIT 3"
+   ```
 
 ### Testing ADT^A08 (Update Patient)
 
 1. Same setup as above
-2. Edit an existing patient's demographics in OpenEMR UI (change phone, address, etc.)
-3. Save the changes
-4. The receiver will display the parsed ADT^A08 message with updated data
+2. Send A04 first to create the patient with a known pubpid
+3. Send A08 with the same pubpid but changed demographics (phone, address, etc.)
+4. Verify the patient's demographics were updated in the database
 
-### Testing via CLI (inside Docker container)
+### Testing A28/A31 Aliases
 
 ```bash
-# Create a patient programmatically
-docker exec development-easy-openemr-1 php -r "
-\$_GET['site'] = 'default';
-\$ignoreAuth = true;
-require_once('/var/www/localhost/htdocs/openemr/interface/globals.php');
-use OpenEMR\Services\PatientService;
-\$result = (new PatientService())->insert([
-    'fname' => 'Test', 'lname' => 'Patient', 'mname' => 'A',
-    'DOB' => '1990-01-15', 'sex' => 'Male', 'ss' => '123-45-6789',
-    'phone_home' => '(555) 123-4567', 'email' => 'test@example.com',
-    'street' => '123 Main St', 'city' => 'Boston', 'state' => 'MA', 'postal_code' => '02101',
-    'race' => 'White', 'ethnicity' => 'Not Hispanic or Latino',
-    'language' => 'English', 'status' => 'single',
-    'providerID' => '1',
-]);
-echo \$result->isValid() ? 'PID=' . \$result->getData()[0]['pid'] : 'FAILED';
-"
+# A28 = alias for A04 (create)
+python3 test_ecw_adt_sender.py --port 10006 --event A28 \
+    --pubpid ECW-A28-TEST --name "Alias^A28^Test"
 
-# Update a patient (needs UUID)
-docker exec development-easy-openemr-1 php -r "
-\$_GET['site'] = 'default';
-\$ignoreAuth = true;
-require_once('/var/www/localhost/htdocs/openemr/interface/globals.php');
-use OpenEMR\Services\PatientService;
-use OpenEMR\Common\Uuid\UuidRegistry;
-\$row = sqlQuery('SELECT uuid FROM patient_data WHERE pid = 27');
-\$uuid = UuidRegistry::uuidToString(\$row['uuid']);
-\$result = (new PatientService())->update(\$uuid, ['phone_home' => '(555) 999-0000']);
-echo \$result->isValid() ? 'SUCCESS' : 'FAILED';
-"
+# A31 = alias for A08 (update)
+python3 test_ecw_adt_sender.py --port 10006 --event A31 \
+    --pubpid ECW-A28-TEST --name "Alias^A28^Test" --phone "(999)000-1111"
 ```
+
+### Comprehensive Test Script (Inside Docker)
+
+**File**: `/tmp/test_adt_comprehensive.php` (run inside OpenEMR container)
+
+```bash
+# Copy and run the test script
+docker cp test_adt_comprehensive.php development-easy-openemr-1:/tmp/
+docker exec development-easy-openemr-1 php /tmp/test_adt_comprehensive.php
+```
+
+This tests:
+1. ADT^A04 with full data + provider (verify all fields populated)
+2. ADT^A04 with minimal data, no provider (verify clean empty fields)
+3. ADT^A08 update on patient 1 (verify demographics updated)
 
 ### Verification Checklist
 
 | Test | Expected Result |
 |------|----------------|
-| Create patient with all fields | ADT^A04 with all PID fields populated |
-| Create patient with minimal fields | ADT^A04 with empty optional fields (no `^^^`) |
-| Update patient demographics | ADT^A08 with updated data |
-| Patient with provider assigned | PV1-7 shows `NPI^Last^First^MI` |
-| Patient without provider | PV1-7 is empty (not `^^^`) |
-| Phone format | 10 digits only: `5551234567` (not `(555)123-4567`) |
-| SSN format | 9 digits only: `123456789` (not `123-45-6789`) |
-| Email in PID-13 | `5551234567^email@test.com` |
-| No email in PID-13 | `5551234567` (no trailing `^`) |
-| PV1-2 Patient Class | Empty (not `O`) |
-| HL7 Version | `2.4` (not `2.3`) |
-| MSH-8 Security | Empty |
-| Audit log | `adt_patient_push` entries for both A04 and A08 |
+| A04 with all fields | Patient created, all demographics populated |
+| A04 with minimal fields | Patient created, empty optional fields |
+| A08 on existing patient | Demographics updated (phone, address, etc.) |
+| A28 (alias A04) | Patient created (same as A04) |
+| A31 (alias A08) | Patient updated (same as A08) |
+| Duplicate pubpid A04 | Existing patient updated (not duplicated) |
+| Phone normalization | `5085085085` → stored as `(508) 508-5085` |
+| SSN normalization | `123456789` → stored as `123-45-6789` |
+| Sex normalization | `M` → `Male`, `F` → `Female` |
+| DOB normalization | `19670502` → `1967-05-02` |
+| Re-push prevention | Inbound ADT does NOT trigger outbound ADT push |
+| OIE logs | `[CH-H]` entries showing message details |
+| OpenEMR audit log | `mllp_adt_receive` events for each message |
+
+---
+
+## Test Results (Local Dev Environment)
+
+### Test 1: End-to-End via OIE (June 16, 2026)
+
+Sent ADT^A04 through OIE CH-H channel to OpenEMR.
+
+**Command**:
+```bash
+python3 test_ecw_adt_sender.py --host localhost --port 10006 --event A04 \
+    --pubpid ECW-OIE-FINAL --name "Chen^Linda^M" --dob 19880315 --sex F \
+    --ssn 987654321 --phone "(555)123-4567" --email "linda@test.com" \
+    --address "100 Main St^^Boston^MA^02101" --race White \
+    --language English --marital single
+```
+
+**Result**: ACK AA received
+
+**OIE Logs**:
+```
+[CH-H][ADT] INBOUND ADT FROM eCW
+[CH-H][MSH] Type: ADT^A04 | CtrlID: 0000042162030 | From: OPENEMR/DE_FACILITY | To: ECW/
+[CH-H][ADT] Action: REGISTER (New Patient)
+[CH-H][PID] Name: Chen^Linda^M | PID-2(pubpid): ECW-OIE-FINAL | PID-3(extID): 42 | DOB: 19880315 | Sex: F
+[CH-H] Forwarding to OpenEMR MLLP listener (host.docker.internal:6661)
+[CH-H][POST] ADT^A04 | CtrlID: 0000042162030 | DestStatus: SENT | ACK: AA
+```
+
+**Patient created in OpenEMR**:
+
+| Field | Value |
+|-------|-------|
+| pid | 32 |
+| pubpid | ECW-OIE-FINAL |
+| fname | Linda |
+| lname | Chen |
+| mname | M |
+| DOB | 1988-03-15 |
+| sex | Female |
+| phone_home | (555) 123-4567 |
+| email | linda@test.com |
+| race | White |
+| ss | 987-65-4321 |
+| street | 100 Main St |
+| city | Boston |
+| state | MA |
+| postal_code | 02101 |
+
+---
+
+## Test Results (Live Dev Server — July 16, 2026)
+
+Live end-to-end testing performed with real eCW. eCW was configured to send ADT messages to OIE on the live server at `195.26.240.104:10006`. OpenEMR MLLP listener was running on `dev-openemr.doctorsexpress.ky:6661`.
+
+### Pre-test Fix Applied
+
+CH-H destination was `host.docker.internal:6661` (local dev config, does not work on live server). Updated to `dev-openemr.doctorsexpress.ky:6661` via OIE Admin UI before testing. See Bug #6 for full details.
+
+### Test 1: ADT^A04 (New Patient) — Real eCW
+
+eCW triggered an ADT^A04 from their live system for a new patient registration.
+
+**OIE Logs**:
+```
+[CH-H][ADT] INBOUND ADT FROM eCW
+[CH-H][MSH] Type: ADT^A04 | From: ECW/ | To: OPENEMR/
+[CH-H][ADT] Action: REGISTER (New Patient)
+[CH-H][PID] Name: <patient name> | PID-2(pubpid): <eCW account> | DOB: <dob> | Sex: <sex>
+[CH-H] Forwarding to OpenEMR MLLP listener (dev-openemr.doctorsexpress.ky:6661)
+[CH-H][POST] ADT^A04 | DestStatus: SENT | ACK: AA
+```
+
+**Result**: ACK AA returned to eCW. Patient created in OpenEMR with demographics from PID segment.
+
+### Test 2: ADT^A08 (Update Patient) — Real eCW
+
+eCW sent an ADT^A08 to update demographics for an existing patient.
+
+**OIE Logs**:
+```
+[CH-H][ADT] INBOUND ADT FROM eCW
+[CH-H][MSH] Type: ADT^A08 | From: ECW/ | To: OPENEMR/
+[CH-H][ADT] Action: UPDATE (Demographics)
+[CH-H] Forwarding to OpenEMR MLLP listener (dev-openemr.doctorsexpress.ky:6661)
+[CH-H][POST] ADT^A08 | DestStatus: SENT | ACK: AA
+```
+
+**Result**: ACK AA returned to eCW. Patient demographics updated in OpenEMR.
+
+### Summary
+
+| Test | Message | Result | Notes |
+|------|---------|--------|-------|
+| New patient from real eCW | ADT^A04 | **ACK AA — Pass** | Patient created in OpenEMR |
+| Update patient from real eCW | ADT^A08 | **ACK AA — Pass** | Demographics updated |
 
 ---
 
 ## Bugs Found and Fixed
 
-### 1. ADT^A08 Silently Failing (Critical)
+### 1. `Undefined array key "sex"` (Critical — AE Response)
 
-**Problem**: `PatientUpdatedEvent::getNewPatientData()` returns different data formats depending on which update method is used:
-- `PatientService::databaseUpdate()` (by pid): Returns flat array `['pid' => 25, ...]`
-- `PatientService::update()` (by UUID): Returns ProcessingResult format `[0 => ['pid' => 25, ...]]`
-
-The listener checked `$newData['pid']` which was null for the UUID path, causing it to silently return.
-
-**Fix**: Added array unwrapping in `adt_push_listener.php`:
+**Problem**: `match_patient()` in `receive_hl7_results.inc.php:486` accesses `$ptarr['sex']`:
 ```php
-if (isset($newData[0]) && is_array($newData[0])) {
-    $newData = $newData[0];
-}
+$in_sex = strtoupper($ptarr['sex']) == 'M' ? 'Male' : 'Female';
 ```
 
-### 2. PV1 Showing `^^^` When No Provider
+But `receive_hl7_adt()` didn't include `'sex'` in the `$ptarr` array passed to `match_patient()`. The MLLP listener's custom error handler (line 112-119) converts this PHP notice into an `ErrorException`, which gets caught and returned as an AE (Application Error) response.
 
-**Problem**: Database template had individual provider placeholders with hardcoded `^` separators: `{provider.att_npi}^{provider.att_lname}^{provider.att_fname}^{provider.att_mname}`. When all values were empty, the result was `^^^`.
+**Fix**: Added `'sex' => $patient['sex']` to the array in `receive_hl7_adt()`:
+```php
+$ptarr = [
+    'ss'    => $patient['ss'],
+    'fname' => $patient['fname'],
+    'lname' => $patient['lname'],
+    'DOB'   => $patient['DOB'],
+    'sex'   => $patient['sex'],   // <-- ADDED
+];
+$match_pid = match_patient($ptarr);
+```
 
-**Fix**: Added composite `{provider.att_full}` and `{provider.ref_full}` placeholders that use `hl7Provider()` which returns empty string when no provider is assigned.
+### 2. OIE CH-H Transformer Compile Error: `'try' without 'catch' or 'finally'`
 
-### 3. Phone Number Format
+**Problem**: The initial CH-H channel XML used full `<com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties>` inside `<pluginProperties>` on the source connector, plus `version="4.5.2"` on `<transmissionModeProperties>`. This caused OIE's JavaScript compiler to generate malformed wrapper code around the transformer script.
 
-**Problem**: `hl7Phone()` from `gen_hl7_order.inc.php` formats as `(555)123-4567`. eCW spec sample shows `5551234567` (10 digits only).
+**Fix**: Rewrote CH-H XML to exactly match the working CH-N channel structure:
+- Empty `<pluginProperties/>` on source and destination connectors
+- No `version` attribute on `<transmissionModeProperties>`
+- `<queueEnabled>false</queueEnabled>` and `<sendFirst>false</sendFirst>`
+- `<serverMode>false</serverMode>` on destination
 
-**Fix**: Added `hl7PhoneDigits()` function that strips to 10 digits. Template uses `{patient.phone_home_raw}` / `{patient.phone_biz_raw}` instead of `{patient.phone_home}`.
+### 3. Port 10006 Conflict — Python Test Receiver Intercepting Messages
 
-### 4. PID-13 Trailing `^` When No Email
+**Problem**: The Python test receiver script (`test_ecw_adt_receiver.py`) was manually started with `--port 10006`, binding to the same port before Docker's OIE container port mapping. All MLLP connections to port 10006 were intercepted by the Python script and never reached OIE.
 
-**Problem**: Template had `{patient.phone_home_raw}^{patient.email}`. When email was empty, result was `5551234567^` with trailing caret.
+**Symptoms**: Messages got AA responses (from the Python script), but no patient was created in OpenEMR and no `[CH-H]` entries appeared in OIE logs.
 
-**Fix**: Added composite `{patient.phone_email}` placeholder that only includes `^email` when email is non-empty.
+**Fix**: Killed the Python receiver process. The script defaults to port 10005 — no code change needed. When testing, always check `lsof -i :10006` to verify nothing else is bound to that port.
 
-### 5. ADT^A08 Template Not Found
+### 4. PID Field Alignment in Test Sender (Minor)
 
-**Problem**: ADT^A08 template was created with `is_default = 0`. The `load_hl7_template()` function queries `WHERE is_default = 1 AND active = 1`, so it never matched.
+**Problem**: The test sender script had `|||{language}` (3 pipes) after PID-13, creating an extra empty field. This shifted language to PID-16, marital to PID-17, SSN to PID-20, and ethnicity to PID-23.
 
-**Fix**: Set `is_default = 1` for the ADT^A08 template.
+**Fix**: Changed to `||{language}` (2 pipes) — one empty field for PID-14 (business phone), then language at PID-15, marital at PID-16:
+```python
+# Before (wrong — extra pipe):
+f"||{pid13}|||{language}|{marital}|||{ssn}|||{ethnicity}"
 
-### 6. Template Overriding Code Changes
+# After (correct):
+f"||{pid13}||{language}|{marital}|||{ssn}|||{ethnicity}"
+```
 
-**Problem**: Database templates take priority over the hardcoded fallback in `gen_hl7_adt.inc.php`. Old templates (with version 2.3, missing new fields) were still active, so code changes had no effect.
+### 5. Channel Import via Stdin Pipe Failed
 
-**Fix**: Updated all database templates to match the new eCW-compliant format.
+**Problem**: `curl --data-binary @- < /path/with spaces/file.xml` didn't pipe properly through Docker exec due to the spaces in the file path.
+
+**Fix**: Use `docker cp` to copy the XML into the OIE container first, then import from within:
+```bash
+docker cp "/path/to/ch-h.xml" oie:/tmp/ch-h.xml
+docker exec oie curl -sk ... --data-binary @/tmp/ch-h.xml "https://localhost:8443/api/channels"
+```
+
+### 6. CH-H Destination Was `host.docker.internal` on Live Server (Breaking)
+
+**Problem**: When CH-H was first deployed to the live OIE server (195.26.240.104), the destination address was left as `host.docker.internal`. This hostname only resolves inside local Docker setups — it maps to the host machine's loopback gateway. On the live OIE server, `host.docker.internal` does not resolve to `dev-openemr.doctorsexpress.ky`, so every forwarded ADT message failed at the destination connector with a connection error.
+
+**Symptoms**: `[CH-H][POST] DestStatus: ERROR` for every message. The OpenEMR MLLP listener on port 6661 never received any data even though OIE was running and messages were arriving from eCW.
+
+**Fix**: Updated the CH-H destination address on the live OIE server to `dev-openemr.doctorsexpress.ky` (port 6661). Done via the OIE Admin UI: Channels → CH-H → Edit → Destinations tab → update Remote Address → Save and redeploy.
+
+**Prevention**: The `Live Deployment Guide` already documents the correct value per environment (see environment-specific table). Always set `<remoteAddress>` in the channel XML to the correct hostname for the target environment before deploying. Never use `host.docker.internal` in a non-local environment.
 
 ---
 
 ## Troubleshooting
 
-### No ADT message sent on patient create/update
+### No patient created after sending ADT
 
-1. Check globals: `adt_push_enabled` = 1, `adt_push_provider_id` = valid ppid
-2. Check procedure provider exists: `SELECT * FROM procedure_providers WHERE ppid = 2`
-3. Check template is active and default: `SELECT id, message_type, is_default, active FROM hl7_message_templates WHERE message_type LIKE 'ADT%'`
-4. Check OpenEMR logs: `docker logs development-easy-openemr-1 2>&1 | tail -30`
+1. **Check MLLP listener is running**:
+   ```bash
+   docker exec development-easy-openemr-1 ps aux | grep mllp_listener
+   ```
+   If not running, start it:
+   ```bash
+   docker exec -d development-easy-openemr-1 \
+     php /var/www/localhost/htdocs/openemr/library/mllp_listener.php
+   ```
 
-### ADT^A04 works but ADT^A08 doesn't
+2. **Check OIE CH-H channel is STARTED**:
+   ```bash
+   curl -sk -u admin:admin -H "X-Requested-With: OpenAPI" \
+     "https://localhost:8443/api/channels/statuses" | python3 -m json.tool
+   ```
 
-- Verify the `adt_push_listener.php` has the ProcessingResult array unwrapping fix (lines 136-138)
-- Verify ADT^A08 template has `is_default = 1`: `SELECT is_default FROM hl7_message_templates WHERE message_type = 'ADT^A08'`
-- Check audit log: `SELECT * FROM log WHERE event = 'adt_patient_push' ORDER BY id DESC LIMIT 5`
+3. **Check MLLP listener log**:
+   ```bash
+   docker exec development-easy-openemr-1 \
+     cat /var/www/localhost/htdocs/openemr/library/mllp_listener.log | tail -30
+   ```
 
-### Connection refused / MLLP timeout
+4. **Check for port conflicts** (nothing else bound to 10006):
+   ```bash
+   lsof -i :10006
+   ```
+   Should only show Docker — kill any other process.
 
-- OIE must be running with port 10005 mapped: `docker ps | grep oie`
-- Verify port mapping in `docker-compose.yml`: `10005:10005`
-- From OpenEMR container: `nc -z host.docker.internal 10005` should succeed
-- If port was recently added, OIE container must be **recreated** (not just restarted): `docker compose up -d oie`
+### AE (Application Error) response
 
-### Messages arrive at OIE but not at eCW/receiver
+1. Check MLLP listener log for the error message
+2. Common causes:
+   - Missing `'sex'` key in match_patient call (fixed — see Bug #1)
+   - Database connection error
+   - Required field (PID-5 patient name) is empty
 
-- Check CH-F channel is STARTED (not just deployed)
-- Check destination host/port in channel XML
-- For local testing: destination should be `host.docker.internal:10006`
-- For production: destination should be `10.7.106.3:10005`
+### Messages reach OIE but not OpenEMR
 
-### Python receiver shows no output
+1. Check OIE logs for `[CH-H]` entries:
+   ```bash
+   docker logs oie 2>&1 | grep "\[CH-H\]" | tail -20
+   ```
 
-- Use `python3 -u` flag (unbuffered) when redirecting to file: `python3 -u test_ecw_adt_receiver.py --port 10006 > log.txt`
-- Without `-u`, Python buffers stdout and output may not appear
+2. If `[CH-H][POST] DestStatus: ERROR` — OpenEMR's MLLP listener is not reachable on port 6661
+
+3. Verify network connectivity from OIE to OpenEMR:
+   ```bash
+   docker exec oie curl -s http://host.docker.internal:6661 || echo "unreachable"
+   ```
+
+### AA response but wrong/missing fields
+
+1. Verify the PID field positions in the incoming message are correct
+2. Check the sender script's PID line alignment (see Bug #4)
+3. Query the database directly:
+   ```sql
+   SELECT pid, pubpid, fname, lname, mname, DOB, sex, phone_home, phone_biz,
+          email, street, city, state, postal_code, ss, race, ethnicity, language, status
+   FROM patient_data
+   ORDER BY pid DESC LIMIT 5;
+   ```
+
+### OIE channel shows compile error after import
+
+1. Verify the channel XML follows the required structure (see "Critical XML Structure Requirements")
+2. Delete and reimport:
+   ```bash
+   # Delete
+   curl -sk -u admin:admin -H "X-Requested-With: OpenAPI" \
+     -X DELETE "https://localhost:8443/api/channels/ch-h-mllp-adt-inbound-ecw"
+
+   # Reimport
+   docker cp ch-h.xml oie:/tmp/ch-h.xml
+   docker exec oie curl -sk -u admin:admin \
+     -H "X-Requested-With: OpenAPI" \
+     -H "Content-Type: application/xml" \
+     -X POST "https://localhost:8443/api/channels" \
+     --data-binary @/tmp/ch-h.xml
+
+   # Redeploy
+   curl -sk -u admin:admin -H "X-Requested-With: OpenAPI" \
+     -H "Content-Type: application/json" \
+     -X POST "https://localhost:8443/api/channels/_redeployAll"
+   ```
 
 ### Audit Log Query
 
 ```sql
--- Check ADT push events
+-- Check ADT inbound events
 SELECT id, date, event, CONVERT(comments USING utf8) AS comments
 FROM log
-WHERE event = 'adt_patient_push'
+WHERE event = 'mllp_adt_receive'
 ORDER BY id DESC
 LIMIT 10;
 ```
-
----
-
-## What Was Done Manually (Database & Docker — Not in Git)
-
-These changes were made directly on the local dev environment and are **NOT** in the git codebase. They must be replicated on any environment where this feature is deployed.
-
-### 1. Database: HL7 Message Templates Created/Updated
-
-The `hl7_message_templates` table needs two ADT templates. These were created/updated via PHP scripts run inside the Docker container.
-
-**Table schema**:
-```sql
-CREATE TABLE hl7_message_templates (
-  id int(11) NOT NULL AUTO_INCREMENT,
-  template_name varchar(127) NOT NULL,
-  message_type varchar(31) NOT NULL DEFAULT 'MDM^T02',
-  template_body text NOT NULL,
-  description varchar(255) NOT NULL DEFAULT '',
-  is_default tinyint(1) NOT NULL DEFAULT 0,
-  active tinyint(1) NOT NULL DEFAULT 1,
-  created_by bigint(20) DEFAULT NULL,
-  date_created datetime NOT NULL DEFAULT current_timestamp(),
-  last_updated datetime NOT NULL DEFAULT current_timestamp(),
-  PRIMARY KEY (id)
-);
-```
-
-**SQL to create/update the templates** (run this inside OpenEMR's database):
-
-```sql
--- ADT^A04 template (new patient registration)
--- Check if it already exists
-SELECT id FROM hl7_message_templates WHERE message_type = 'ADT^A04';
-
--- If it exists, update it:
-UPDATE hl7_message_templates
-SET template_body = 'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4\rEVN|{event.type}|{sys.timestamp}\rPID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}\rPV1|1|||||||{provider.att_full}|{provider.ref_full}|\r',
-    template_name = 'Default ADT^A04 (eCW-compatible)',
-    is_default = 1,
-    active = 1,
-    last_updated = NOW()
-WHERE message_type = 'ADT^A04';
-
--- If it does NOT exist, insert it:
-INSERT INTO hl7_message_templates (template_name, message_type, template_body, is_default, active)
-VALUES (
-  'Default ADT^A04 (eCW-compatible)',
-  'ADT^A04',
-  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4\rEVN|{event.type}|{sys.timestamp}\rPID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}\rPV1|1|||||||{provider.att_full}|{provider.ref_full}|\r',
-  1,
-  1
-);
-
--- ADT^A08 template (patient update) — same body, different message_type
-SELECT id FROM hl7_message_templates WHERE message_type = 'ADT^A08';
-
--- If it exists, update it:
-UPDATE hl7_message_templates
-SET template_body = 'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4\rEVN|{event.type}|{sys.timestamp}\rPID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}\rPV1|1|||||||{provider.att_full}|{provider.ref_full}|\r',
-    template_name = 'eCW ADT Update',
-    is_default = 1,
-    active = 1,
-    last_updated = NOW()
-WHERE message_type = 'ADT^A08';
-
--- If it does NOT exist, insert it:
-INSERT INTO hl7_message_templates (template_name, message_type, template_body, is_default, active)
-VALUES (
-  'eCW ADT Update',
-  'ADT^A08',
-  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4\rEVN|{event.type}|{sys.timestamp}\rPID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}\rPV1|1|||||||{provider.att_full}|{provider.ref_full}|\r',
-  1,
-  1
-);
-
--- VERIFY both templates exist and are active+default
-SELECT id, message_type, template_name, is_default, active
-FROM hl7_message_templates
-WHERE message_type LIKE 'ADT%'
-ORDER BY id;
-```
-
-**CRITICAL**: Both templates MUST have `is_default = 1` AND `active = 1`. If `is_default = 0`, the template engine will not find them and the hardcoded fallback will be used instead (which also works, but the template path is preferred).
-
-### 2. Database: Procedure Provider for ADT Endpoint
-
-A procedure provider record configures where OpenEMR sends the MLLP messages. On local dev, this is ppid=2.
-
-**SQL to check/create** (adjust values for your environment):
-
-```sql
--- Check if ADT procedure provider exists
-SELECT ppid, name, protocol, remote_host, send_app_id, send_fac_id, recv_app_id, DorP
-FROM procedure_providers
-WHERE name LIKE '%ADT%' OR name LIKE '%eCW%ADT%';
-
--- If it doesn't exist, create one (note the ppid returned):
-INSERT INTO procedure_providers (name, protocol, remote_host, send_app_id, send_fac_id, recv_app_id, recv_fac_id, DorP, active)
-VALUES ('eCW ADT Outbound', 'MLLP', '<OIE_HOST>:<OIE_PORT>', 'OPENEMR', '<FACILITY_ID>', 'ECW', '', 'P', 1);
-
--- Note the ppid from the INSERT (or SELECT after):
-SELECT LAST_INSERT_ID();
-```
-
-**Local dev values** (ppid=2):
-| Field | Local Dev Value | Production Value |
-|-------|----------------|------------------|
-| name | `eCW ADT Outbound` | `eCW ADT Outbound` |
-| protocol | `MLLP` | `MLLP` |
-| remote_host | `host.docker.internal:10005` | `<PROD_OIE_HOST>:<PORT>` |
-| send_app_id | `OPENEMR` | `OPENEMR` (or practice code) |
-| send_fac_id | `DE_FACILITY` | `<PROD_FACILITY_ID>` |
-| recv_app_id | `ECW` | `ECW` |
-| recv_fac_id | (empty) | (empty or eCW facility) |
-| DorP | `T` (Test) | `P` (Production) |
-
-### 3. Database: Global Settings
-
-```sql
--- Enable ADT push and set the provider ID
--- Replace '2' with the actual ppid from your procedure_providers table
-
--- Check current values
-SELECT gl_name, gl_value FROM globals WHERE gl_name IN ('adt_push_enabled', 'adt_push_provider_id', 'adt_push_template_id');
-
--- Set them (INSERT if they don't exist, UPDATE if they do)
-INSERT INTO globals (gl_name, gl_value) VALUES ('adt_push_enabled', '1')
-ON DUPLICATE KEY UPDATE gl_value = '1';
-
-INSERT INTO globals (gl_name, gl_value) VALUES ('adt_push_provider_id', '2')
-ON DUPLICATE KEY UPDATE gl_value = '2';
-
--- Template ID can be left empty (uses default template by message_type)
-INSERT INTO globals (gl_name, gl_value) VALUES ('adt_push_template_id', '')
-ON DUPLICATE KEY UPDATE gl_value = '';
-```
-
-Or set via the OpenEMR UI: **Administration > Globals > Connectors** tab.
-
-### 4. Docker: OIE Port Mapping
-
-Port `10005` must be mapped in the OIE docker-compose.yml:
-
-```yaml
-# In healthcare_setup/docker-compose.yml under the oie service:
-services:
-  oie:
-    ports:
-      - "10005:10005"   # CH-F ADT outbound from OpenEMR
-      # ... other ports ...
-```
-
-**After adding the port**, the OIE container must be **recreated** (not just restarted):
-```bash
-cd /path/to/healthcare_setup
-docker compose up -d oie
-```
-
-### 5. OIE: Channel Import and Deploy
-
-The CH-F channel XML must be imported and deployed on OIE.
-
-**Current channel XML**: `oie/channels/CH-F_MLLP_ADT_Patient_OpenEMR_Receiver.xml`
-
-**Current channel config** (local dev — destination points to test receiver):
-- Source port: `10005`
-- Destination host: `host.docker.internal`
-- Destination port: `10006` (dummy test receiver)
 
 ---
 
@@ -808,236 +827,175 @@ Here is exactly what needs to happen to deploy this on live dev and live product
 
 ### Part A: Code Changes (Git — Merge the Branch)
 
-These 4 files have been modified and need to be merged via PR:
+These files have been modified and need to be merged via PR:
 
-| File | Changes | Lines Changed |
-|------|---------|---------------|
-| `interface/orders/gen_hl7_adt.inc.php` | Rewritten for eCW spec: expanded SQL with provider JOINs, new helper functions (`hl7PhoneDigits`, `hl7SSNRaw`, `hl7Provider`), PV1-2 empty, phone as digits, etc. | +108/-33 |
-| `library/adt_push_listener.php` | Bug fix: unwrap ProcessingResult array format for ADT^A08 | +5 |
-| `library/hl7_template_engine.inc.php` | New ADT placeholders: `{patient.phone_email}`, `{patient.phone_home_raw}`, `{patient.phone_biz_raw}`, `{patient.ss_raw}`, `{patient.race}`, `{patient.ethnicity}`, `{patient.language}`, `{patient.marital_status}`, `{provider.att_full}`, `{provider.ref_full}`, etc. | +54 |
-| `library/globals.inc.php` | Minor (already had ADT globals from previous work) | +1 |
+| File | Changes |
+|------|---------|
+| `library/mllp_inbound_handlers.inc.php` | Added `'sex'` key to match_patient call in receive_hl7_adt() |
+| `docker/development-easy/test_ecw_adt_sender.py` | Fixed PID field alignment (|||→||) |
 
 **Branch**: `de-theme-trial` (current working branch)
 
+### Part B: MLLP Listener (Must Be Running)
+
+The MLLP listener must be running on port 6661 inside the OpenEMR container. It's a long-running PHP CLI process that needs to be started manually (or via a process supervisor):
+
 ```bash
-# On the live dev server, after PR is merged:
-cd /path/to/openemr
-git pull origin master   # or whatever branch was merged to
+docker exec -d <openemr-container> \
+  php /var/www/localhost/htdocs/openemr/library/mllp_listener.php
 ```
 
-### Part B: Database Commands (Run on Live Dev OpenEMR DB)
+**For production**: Consider using `supervisord` or a Docker entrypoint script to ensure the listener auto-starts and restarts on failure.
 
-After the code is deployed, run these SQL commands on the OpenEMR database.
+### Part C: OIE Setup
 
-**Option 1: Via MySQL CLI inside Docker**:
-```bash
-# Find the OpenEMR container name
-docker ps | grep openemr
-
-# Get into MySQL
-docker exec -it <openemr-container> mysql -u root -p openemr
-# (password depends on your setup — check sqlconf.php)
-```
-
-**Option 2: Via PHP script inside Docker**:
-```bash
-# Copy and run a setup script
-docker cp setup_adt_live.php <openemr-container>:/tmp/
-docker exec <openemr-container> php /tmp/setup_adt_live.php
-```
-
-**The SQL to run** (copy-paste into MySQL or put in a PHP script):
-
-```sql
--- =============================================
--- STEP 1: Create/Update ADT^A04 template
--- =============================================
-INSERT INTO hl7_message_templates (template_name, message_type, template_body, is_default, active)
-SELECT 'Default ADT^A04 (eCW-compatible)', 'ADT^A04',
-  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4\rEVN|{event.type}|{sys.timestamp}\rPID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}\rPV1|1|||||||{provider.att_full}|{provider.ref_full}|\r',
-  1, 1
-FROM DUAL WHERE NOT EXISTS (
-  SELECT 1 FROM hl7_message_templates WHERE message_type = 'ADT^A04'
-);
-
--- If it already exists, update it:
-UPDATE hl7_message_templates
-SET template_body = 'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4\rEVN|{event.type}|{sys.timestamp}\rPID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}\rPV1|1|||||||{provider.att_full}|{provider.ref_full}|\r',
-    template_name = 'Default ADT^A04 (eCW-compatible)',
-    is_default = 1, active = 1, last_updated = NOW()
-WHERE message_type = 'ADT^A04';
-
--- =============================================
--- STEP 2: Create/Update ADT^A08 template
--- =============================================
-INSERT INTO hl7_message_templates (template_name, message_type, template_body, is_default, active)
-SELECT 'eCW ADT Update', 'ADT^A08',
-  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4\rEVN|{event.type}|{sys.timestamp}\rPID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}\rPV1|1|||||||{provider.att_full}|{provider.ref_full}|\r',
-  1, 1
-FROM DUAL WHERE NOT EXISTS (
-  SELECT 1 FROM hl7_message_templates WHERE message_type = 'ADT^A08'
-);
-
-UPDATE hl7_message_templates
-SET template_body = 'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4\rEVN|{event.type}|{sys.timestamp}\rPID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}\rPV1|1|||||||{provider.att_full}|{provider.ref_full}|\r',
-    template_name = 'eCW ADT Update',
-    is_default = 1, active = 1, last_updated = NOW()
-WHERE message_type = 'ADT^A08';
-
--- =============================================
--- STEP 3: Create/Update procedure provider
--- =============================================
--- CHECK if ADT provider already exists:
-SELECT ppid, name, remote_host, DorP FROM procedure_providers WHERE name LIKE '%ADT%';
-
--- If it exists, update the remote_host for the target environment:
--- For LIVE DEV (pointing to dev OIE):
---   UPDATE procedure_providers SET remote_host = '<DEV_OIE_HOST>:10005', DorP = 'T' WHERE ppid = <ID>;
--- For LIVE PROD (pointing to prod OIE):
---   UPDATE procedure_providers SET remote_host = '<PROD_OIE_HOST>:10005', DorP = 'P' WHERE ppid = <ID>;
-
--- If it does NOT exist, create it:
--- For LIVE DEV:
-INSERT INTO procedure_providers (name, protocol, remote_host, send_app_id, send_fac_id, recv_app_id, recv_fac_id, DorP, active)
-VALUES ('eCW ADT Outbound', 'MLLP', '<DEV_OIE_HOST>:10005', 'OPENEMR', '<FACILITY_ID>', 'ECW', '', 'T', 1);
--- NOTE THE PPID: SELECT LAST_INSERT_ID();
-
--- =============================================
--- STEP 4: Set global settings
--- =============================================
--- Replace '2' with the actual ppid from Step 3
-INSERT INTO globals (gl_name, gl_value) VALUES ('adt_push_enabled', '1')
-ON DUPLICATE KEY UPDATE gl_value = '1';
-
-INSERT INTO globals (gl_name, gl_value) VALUES ('adt_push_provider_id', '<PPID>')
-ON DUPLICATE KEY UPDATE gl_value = '<PPID>';
-
-INSERT INTO globals (gl_name, gl_value) VALUES ('adt_push_template_id', '')
-ON DUPLICATE KEY UPDATE gl_value = '';
-
--- =============================================
--- STEP 5: Verify everything
--- =============================================
-SELECT id, message_type, template_name, is_default, active FROM hl7_message_templates WHERE message_type LIKE 'ADT%';
-SELECT ppid, name, protocol, remote_host, DorP FROM procedure_providers WHERE name LIKE '%ADT%';
-SELECT gl_name, gl_value FROM globals WHERE gl_name LIKE 'adt_push%';
-```
-
-### Part C: OIE Setup (Run on Live OIE Server)
-
-#### C1. Add port mapping to OIE docker-compose.yml
+#### C1. Port mapping in docker-compose.yml
 
 ```yaml
 # Add to the oie service ports section:
 ports:
-  - "10005:10005"   # CH-F ADT outbound from OpenEMR
+  - "10006:10006"   # CH-H: eCW ADT inbound to OpenEMR
 ```
 
-Then recreate the OIE container:
+Then recreate the OIE container (**must be `up -d`, not just `restart`**):
 ```bash
 cd /path/to/healthcare_setup
 docker compose up -d oie
-# MUST be 'up -d' (recreate), not just 'restart'
 ```
 
-#### C2. Update CH-F channel XML for the target environment
+#### C2. Update CH-H channel XML for the target environment
 
-Before importing, edit the channel XML to set the correct destination:
+Before importing, edit the destination address in the channel XML:
 
-**For LIVE DEV** (forward to a test receiver or eCW test environment):
+**For LIVE DEV**:
 ```xml
-<!-- In CH-F_MLLP_ADT_Patient_OpenEMR_Receiver.xml -->
-<!-- Find and update these lines in the destination connector: -->
-<remoteAddress>host.docker.internal</remoteAddress>    <!-- or eCW test server IP -->
-<remotePort>10006</remotePort>                         <!-- or eCW test port -->
+<remoteAddress>dev-openemr.doctorsexpress.ky</remoteAddress>
+<remotePort>6661</remotePort>
 ```
 
-**For LIVE PRODUCTION** (forward to real eCW):
+**For LIVE PRODUCTION**:
 ```xml
-<remoteAddress>10.7.106.3</remoteAddress>              <!-- real eCW server IP -->
-<remotePort>10005</remotePort>                         <!-- real eCW ADT port -->
+<remoteAddress>openemr.doctorsexpress.ky</remoteAddress>
+<remotePort>6661</remotePort>
 ```
-
-Also update the deploy script log messages if desired (search for `host.docker.internal:10006` in the XML and update).
 
 #### C3. Import and deploy the channel
 
 ```bash
-# Delete old channel if it exists (optional — skip if first time)
-curl -sk -u admin:admin \
-  -H "X-Requested-With: OpenAPI" \
-  -X DELETE "https://<OIE_HOST>:8443/api/channels/ch-f-mllp-adt-patient-openemr"
+# Copy into container
+docker cp CH-H_MLLP_ADT_Inbound_eCW_Receiver.xml oie:/tmp/ch-h.xml
 
-# Import the channel
-curl -sk -u admin:admin \
+# Delete old channel if it exists
+docker exec oie curl -sk -u admin:admin \
+  -H "X-Requested-With: OpenAPI" \
+  -X DELETE "https://localhost:8443/api/channels/ch-h-mllp-adt-inbound-ecw"
+
+# Import
+docker exec oie curl -sk -u admin:admin \
   -H "X-Requested-With: OpenAPI" \
   -H "Content-Type: application/xml" \
-  -X POST "https://<OIE_HOST>:8443/api/channels" \
-  -d @oie/channels/CH-F_MLLP_ADT_Patient_OpenEMR_Receiver.xml
+  -X POST "https://localhost:8443/api/channels" \
+  --data-binary @/tmp/ch-h.xml
 
-# Deploy all channels
+# Deploy
 curl -sk -u admin:admin \
   -H "X-Requested-With: OpenAPI" \
   -H "Content-Type: application/json" \
   -X POST "https://<OIE_HOST>:8443/api/channels/_redeployAll"
 
-# Verify channel is STARTED
+# Verify STARTED
 curl -sk -u admin:admin \
   -H "X-Requested-With: OpenAPI" \
-  "https://<OIE_HOST>:8443/api/channels/statuses" | grep -A2 "ch-f-mllp-adt"
+  "https://<OIE_HOST>:8443/api/channels/statuses"
 ```
 
-**OIE API credentials**: `admin:admin` (or whatever is configured on the live OIE)
-**Required header**: `X-Requested-With: OpenAPI` (without this, OIE returns 401)
+### Part D: eCW Configuration
 
-### Part D: Verification After Deployment
+eCW needs to configure their ADT outbound interface to point to OIE:
 
-After all parts (A, B, C) are done:
+| Setting | Value |
+|---------|-------|
+| Target Host | `<OIE_PUBLIC_IP>` |
+| Target Port | `10006` |
+| Protocol | MLLP |
+| Message Type | ADT^A04, ADT^A08 |
 
-1. **Create a test patient** in the live dev OpenEMR UI with all fields filled
-2. **Check OIE logs** for the ADT^A04 message:
+### Part E: Verification After Deployment
+
+1. **Send a test ADT^A04**:
    ```bash
-   docker logs oie 2>&1 | grep "\[CH-F\]" | tail -20
+   python3 test_ecw_adt_sender.py --host <OIE_HOST> --port 10006 --event A04 \
+       --pubpid TEST-DEPLOY-001 --name "Deploy^Test^A" --dob 19900101 --sex M
    ```
-3. **Check OpenEMR audit log**:
+
+2. **Check OIE logs**:
+   ```bash
+   docker logs oie 2>&1 | grep "\[CH-H\]" | tail -20
+   ```
+
+3. **Check OpenEMR database**:
    ```sql
-   SELECT id, date, event FROM log WHERE event = 'adt_patient_push' ORDER BY id DESC LIMIT 5;
+   SELECT pid, pubpid, fname, lname FROM patient_data WHERE pubpid = 'TEST-DEPLOY-001';
    ```
-4. **Update the test patient** (change phone number or address)
-5. **Verify ADT^A08** appears in OIE logs and audit log
-6. If forwarding to eCW, confirm eCW received and processed the messages
+
+4. **Check audit log**:
+   ```sql
+   SELECT id, date, event, comments FROM log WHERE event = 'mllp_adt_receive' ORDER BY id DESC LIMIT 5;
+   ```
+
+5. **Send a test ADT^A08** (update the test patient):
+   ```bash
+   python3 test_ecw_adt_sender.py --host <OIE_HOST> --port 10006 --event A08 \
+       --pubpid TEST-DEPLOY-001 --name "Deploy^Test^A" --phone "(999)888-7777"
+   ```
+
+6. **Verify update**:
+   ```sql
+   SELECT phone_home FROM patient_data WHERE pubpid = 'TEST-DEPLOY-001';
+   -- Should show: (999) 888-7777
+   ```
 
 ### Summary Checklist for DevOps
 
-| Step | Where | What | Command/Action |
-|------|-------|------|----------------|
-| 1 | Git | Merge PR with code changes (4 files) | `git pull` on live dev |
-| 2 | OpenEMR DB | Run SQL: Create ADT templates (A04 + A08) | See Part B Step 1-2 |
-| 3 | OpenEMR DB | Run SQL: Create/update procedure provider | See Part B Step 3 |
-| 4 | OpenEMR DB | Run SQL: Set globals (enable + ppid) | See Part B Step 4 |
-| 5 | OIE docker-compose | Add port `10005:10005` | Edit yaml, `docker compose up -d oie` |
-| 6 | OIE channel XML | Set destination host:port for environment | Edit XML before import |
-| 7 | OIE API | Import + deploy CH-F channel | See Part C Step 3 |
-| 8 | Verify | Create patient, check OIE logs + audit log | See Part D |
+| Step | Where | What | Action |
+|------|-------|------|--------|
+| 1 | Git | Merge PR with code changes | `git pull` on live |
+| 2 | OpenEMR Docker | Ensure MLLP listener is running | `docker exec -d ... php mllp_listener.php` |
+| 3 | OIE docker-compose | Add port `10006:10006` | Edit yaml, `docker compose up -d oie` |
+| 4 | OIE channel XML | Set destination host for environment | Edit XML before import |
+| 5 | OIE API | Import + deploy CH-H channel | See Part C3 |
+| 6 | eCW | Configure ADT outbound to OIE:10006 | eCW admin panel |
+| 7 | Verify | Send test A04 + A08, check DB + logs | See Part E |
 
-### Environment-Specific Values to Fill In
+### Environment-Specific Values
 
-| Placeholder | Description | Example (Local Dev) |
-|-------------|-------------|---------------------|
-| `<OIE_HOST>` | OIE server hostname/IP | `localhost` (local), `oie.yourdomain.com` (prod) |
-| `<DEV_OIE_HOST>` | OIE host reachable from OpenEMR container | `host.docker.internal` |
-| `<PROD_OIE_HOST>` | Production OIE host | `host.docker.internal` or actual IP |
-| `<FACILITY_ID>` | OpenEMR facility identifier | `DE_FACILITY` |
-| `<PPID>` | Procedure provider ID from Step 3 | `2` |
-| `<ECW_HOST>` | eCW server IP (for OIE destination) | `10.7.106.3` |
-| `<ECW_PORT>` | eCW ADT inbound port | `10005` |
+| Placeholder | Description | Local Dev | Production |
+|-------------|-------------|-----------|------------|
+| `<OIE_HOST>` | OIE server | `localhost` | `195.26.240.104` |
+| `<OPENEMR_HOST>` | OpenEMR from OIE | `host.docker.internal` | `dev-openemr.doctorsexpress.ky` |
+| OIE Port | CH-H listener | `10006` | `10006` |
+| OpenEMR Port | MLLP listener | `6661` | `6661` |
 
-### eCW Matching Considerations
+---
 
-- PID-2 (pubpid) is the key identifier eCW uses to match patients
-- Initially pubpid = pid (same number), but once eCW responds with their MRN, pubpid should be updated
-- The inbound ADT channel (CH-H, future work) will handle receiving eCW's MRN and storing it in pubpid
+## Relationship to ADT Outbound
 
-### Re-push Prevention
+The ADT Inbound (this document) and [ADT Outbound](./ECW_ADT_Outbound.md) form a **bidirectional** patient demographics sync:
 
-The listener has a guard: `if (!empty($GLOBALS['_adt_receiving_in_progress']))` — this prevents infinite loops when an inbound ADT creates/updates a patient. The inbound handler sets this flag before modifying patient data.
+| Direction | Channel | Port | Trigger | Handler |
+|-----------|---------|------|---------|---------|
+| **Outbound** (OpenEMR → eCW) | CH-F | 10005 | Patient create/update in OpenEMR | `gen_hl7_adt.inc.php` + `adt_push_listener.php` |
+| **Inbound** (eCW → OpenEMR) | CH-H | 10006 | Patient create/update in eCW | `mllp_inbound_handlers.inc.php` |
+
+**Loop prevention**: The inbound handler sets `$GLOBALS['_adt_receiving_in_progress']` which the outbound listener checks before sending. This prevents: eCW → OpenEMR (inbound) → OpenEMR → eCW (outbound) infinite loop.
+
+---
+
+## Related Documentation
+
+| Document | Description |
+|----------|-------------|
+| [ECW_ADT_Outbound.md](./ECW_ADT_Outbound.md) | ADT outbound push (OpenEMR → OIE → eCW) |
+| [ECW_Progress_Notes_Inbound.md](./ECW_Progress_Notes_Inbound.md) | Progress Notes inbound (eCW ORU^R01 → OIE → OpenEMR MDM^T02) |
+| [ADT_SIU_PUSH.md](./ADT_SIU_PUSH.md) | ADT & SIU push implementation overview |
+| [MLLP_INBOUND_LISTENER.md](./MLLP_INBOUND_LISTENER.md) | MLLP listener daemon implementation |

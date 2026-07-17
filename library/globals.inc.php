@@ -3388,7 +3388,7 @@ $(document).ready(function() {
         'enable_auditlog_encryption' => array(
             xl('Enable Audit Log Encryption'),
             'bool',                           // data type
-            '0',                              // default
+            '1',                              // default
             xl('Enable Audit Log Encryption')
         ),
 

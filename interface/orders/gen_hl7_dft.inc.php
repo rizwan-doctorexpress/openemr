@@ -25,6 +25,8 @@ require_once(__DIR__ . "/gen_hl7_order.inc.php");
 // Template engine for configurable message generation
 require_once(__DIR__ . "/../../library/hl7_template_engine.inc.php");
 
+use OpenEMR\Common\Crypto\CryptoGen;
+
 /**
  * Generate an HL7 DFT^P03 message for billing charges on an encounter.
  *
@@ -103,6 +105,13 @@ function gen_hl7_dft($pid, $encounter_id, $ppid, &$out)
     );
     if (empty($pprow)) {
         return xl('Procedure provider not found') . ": $ppid";
+    }
+    // Decrypt api_key_value for MSH-8 (stored encrypted in DB)
+    if (!empty($pprow['api_key_value'])) {
+        $ak_dec = (new CryptoGen())->decryptStandard($pprow['api_key_value']);
+        if ($ak_dec !== false) {
+            $pprow['api_key_value'] = $ak_dec;
+        }
     }
 
     // Encounter date for FT1 service date

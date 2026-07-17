@@ -23,6 +23,8 @@ require_once(__DIR__ . "/gen_hl7_order.inc.php");
 // Template engine for configurable message generation
 require_once(__DIR__ . "/../../library/hl7_template_engine.inc.php");
 
+use OpenEMR\Common\Crypto\CryptoGen;
+
 /**
  * Generate an HL7 SIU message by loading appointment data from the database.
  *
@@ -87,6 +89,13 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
     );
     if (empty($pprow)) {
         return xl('Procedure provider not found') . ": $ppid";
+    }
+    // Decrypt api_key_value for MSH-8 (stored encrypted in DB)
+    if (!empty($pprow['api_key_value'])) {
+        $ak_dec = (new CryptoGen())->decryptStandard($pprow['api_key_value']);
+        if ($ak_dec !== false) {
+            $pprow['api_key_value'] = $ak_dec;
+        }
     }
 
     // ---- Template-based generation ----

@@ -21,6 +21,7 @@ require_once("$webserver_root/interface/orders/gen_hl7_order.inc.php");
 
 use Dompdf\Dompdf;
 use Dompdf\Options;
+use OpenEMR\Common\Crypto\CryptoGen;
 
 /**
  * Generate an HL7 ORU^R01 message for progress notes (clinical notes).
@@ -68,6 +69,13 @@ function gen_hl7_oru_pn($pid, $encounter, $ppid, &$out, $notes = array())
     );
     if (empty($pprow)) {
         return xl('Procedure provider not found') . ": $ppid";
+    }
+    // Decrypt api_key_value for MSH-8 (stored encrypted in DB)
+    if (!empty($pprow['api_key_value'])) {
+        $ak_dec = (new CryptoGen())->decryptStandard($pprow['api_key_value']);
+        if ($ak_dec !== false) {
+            $pprow['api_key_value'] = $ak_dec;
+        }
     }
 
     // If no notes provided, load all active clinical notes for this encounter
