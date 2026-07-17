@@ -257,18 +257,48 @@ INSERT INTO `facility` (`name`) SELECT "The Children's Clinic Cayman" FROM DUAL 
 
 
 -- ============================================================
--- PART 3: Authorize eCW Providers
--- Providers must have authorized = 1 to appear in the
--- appointment scheduling provider dropdown.
+-- PART 3: eCW Providers
+-- Insert providers if they do not already exist, then ensure
+-- authorized = 1 so they appear in the scheduling dropdown.
+-- username pattern: firstname.lastname (no login access —
+-- password is set to NoLongerUsed).
 -- ============================================================
 
+#IfNotRow users lname Buys
+INSERT INTO `users` (`uuid`, `username`, `password`, `fname`, `lname`, `authorized`, `active`, `calendar`, `facility_id`, `npi`, `cal_ui`, `taxonomy`, `main_menu_role`, `patient_menu_role`, `email_direct`)
+VALUES (UNHEX(REPLACE(UUID(),'-','')), 'philip.buys', 'NoLongerUsed', 'Philip W', 'Buys', 1, 1, 1, 0, '', 3, '207Q00000X', 'standard', 'standard', '');
+#EndIf
+
+#IfNotRow users lname Cervera Serrano
+INSERT INTO `users` (`uuid`, `username`, `password`, `fname`, `lname`, `authorized`, `active`, `calendar`, `facility_id`, `npi`, `cal_ui`, `taxonomy`, `main_menu_role`, `patient_menu_role`, `email_direct`)
+VALUES (UNHEX(REPLACE(UUID(),'-','')), 'juan.cervera', 'NoLongerUsed', 'Juan', 'Cervera Serrano', 1, 1, 1, 0, '', 3, '207Q00000X', 'standard', 'standard', '');
+#EndIf
+
+#IfNotRow users lname Eccles
+INSERT INTO `users` (`uuid`, `username`, `password`, `fname`, `lname`, `authorized`, `active`, `calendar`, `facility_id`, `npi`, `cal_ui`, `taxonomy`, `main_menu_role`, `patient_menu_role`, `email_direct`)
+VALUES (UNHEX(REPLACE(UUID(),'-','')), 'lydon.eccles', 'NoLongerUsed', 'Lydon', 'Eccles', 1, 1, 1, 0, '', 3, '207Q00000X', 'standard', 'standard', '');
+#EndIf
+
+#IfNotRow users lname Johnson
+INSERT INTO `users` (`uuid`, `username`, `password`, `fname`, `lname`, `authorized`, `active`, `calendar`, `facility_id`, `npi`, `cal_ui`, `taxonomy`, `main_menu_role`, `patient_menu_role`, `email_direct`)
+VALUES (UNHEX(REPLACE(UUID(),'-','')), 'carole.johnson', 'NoLongerUsed', 'Carole Ann', 'Johnson', 1, 1, 1, 0, '', 3, '207Q00000X', 'standard', 'standard', '');
+#EndIf
+
+#IfNotRow users lname Mallick
+INSERT INTO `users` (`uuid`, `username`, `password`, `fname`, `lname`, `authorized`, `active`, `calendar`, `facility_id`, `npi`, `cal_ui`, `taxonomy`, `main_menu_role`, `patient_menu_role`, `email_direct`)
+VALUES (UNHEX(REPLACE(UUID(),'-','')), 'pragya.mallick', 'NoLongerUsed', 'Pragya', 'Mallick', 1, 1, 1, 0, '', 3, '207Q00000X', 'standard', 'standard', '');
+#EndIf
+
+#IfNotRow users lname Pliego Cosano
+INSERT INTO `users` (`uuid`, `username`, `password`, `fname`, `lname`, `authorized`, `active`, `calendar`, `facility_id`, `npi`, `cal_ui`, `taxonomy`, `main_menu_role`, `patient_menu_role`, `email_direct`)
+VALUES (UNHEX(REPLACE(UUID(),'-','')), 'raul.pliego', 'NoLongerUsed', 'Raul', 'Pliego Cosano', 1, 1, 1, 0, '', 3, '207Q00000X', 'standard', 'standard', '');
+#EndIf
+
+-- If providers already existed but were not authorized, ensure they are now
 #IfTable users
-UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Buys' AND `fname` LIKE 'Philip%' AND `active` = 1;
-UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Cervera Serrano' AND `fname` LIKE 'Juan%' AND `active` = 1;
-UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Eccles' AND `fname` LIKE 'Lydon%' AND `active` = 1;
-UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Johnson' AND `fname` LIKE 'Carole%' AND `active` = 1;
-UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Mallick' AND `fname` LIKE 'Pragya%' AND `active` = 1;
-UPDATE `users` SET `authorized` = 1 WHERE `lname` = 'Pliego Cosano' AND `fname` LIKE 'Raul%' AND `active` = 1;
+UPDATE `users` SET `authorized` = 1, `calendar` = 1 WHERE `lname` IN ('Buys','Eccles','Mallick','Johnson') AND `active` = 1;
+UPDATE `users` SET `authorized` = 1, `calendar` = 1 WHERE `lname` = 'Cervera Serrano' AND `active` = 1;
+UPDATE `users` SET `authorized` = 1, `calendar` = 1 WHERE `lname` = 'Pliego Cosano' AND `active` = 1;
 #EndIf
 
 
