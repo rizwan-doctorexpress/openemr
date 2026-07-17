@@ -134,121 +134,124 @@ VALUES ('Ultrasound', 'Ultrasound', '#003399', 0, 1, 900);
 -- ============================================================
 
 #IfNotRow facility name A Step Ahead Physiotherapy
-INSERT INTO `facility` (`name`, `active`) VALUES ('A Step Ahead Physiotherapy', 1);
+INSERT INTO `facility` (`name`) VALUES ('A Step Ahead Physiotherapy');
 #EndIf
 
 #IfNotRow facility name Align
-INSERT INTO `facility` (`name`, `active`) VALUES ('Align', 1);
+INSERT INTO `facility` (`name`) VALUES ('Align');
 #EndIf
 
 #IfNotRow facility name Aspire
-INSERT INTO `facility` (`name`, `active`) VALUES ('Aspire', 1);
+INSERT INTO `facility` (`name`) VALUES ('Aspire');
 #EndIf
 
 #IfNotRow facility name Cayman Brain & Spine
-INSERT INTO `facility` (`name`, `active`) VALUES ('Cayman Brain & Spine', 1);
+INSERT INTO `facility` (`name`) VALUES ('Cayman Brain & Spine');
 #EndIf
 
 #IfNotRow facility name Cayman ENT Associates
-INSERT INTO `facility` (`name`, `active`) VALUES ('Cayman ENT Associates', 1);
+INSERT INTO `facility` (`name`) VALUES ('Cayman ENT Associates');
 #EndIf
 
 #IfNotRow facility name Cayman Nutrition Ltd.
-INSERT INTO `facility` (`name`, `active`) VALUES ('Cayman Nutrition Ltd.', 1);
+INSERT INTO `facility` (`name`) VALUES ('Cayman Nutrition Ltd.');
 #EndIf
 
 #IfNotRow facility name Cayman Orthopaedic Group
-INSERT INTO `facility` (`name`, `active`) VALUES ('Cayman Orthopaedic Group', 1);
+INSERT INTO `facility` (`name`) VALUES ('Cayman Orthopaedic Group');
 #EndIf
 
 #IfNotRow facility name Cayman Physiotherapy Ltd.
-INSERT INTO `facility` (`name`, `active`) VALUES ('Cayman Physiotherapy Ltd.', 1);
+INSERT INTO `facility` (`name`) VALUES ('Cayman Physiotherapy Ltd.');
 #EndIf
 
 #IfNotRow facility name Cayman Rehab Services
-INSERT INTO `facility` (`name`, `active`) VALUES ('Cayman Rehab Services', 1);
+INSERT INTO `facility` (`name`) VALUES ('Cayman Rehab Services');
 #EndIf
 
 #IfNotRow facility name Celimar Central Clinic
-INSERT INTO `facility` (`name`, `active`) VALUES ('Celimar Central Clinic', 1);
+INSERT INTO `facility` (`name`) VALUES ('Celimar Central Clinic');
 #EndIf
 
 #IfNotRow facility name CTMH | Doctors Hospital
-INSERT INTO `facility` (`name`, `active`) VALUES ('CTMH | Doctors Hospital', 1);
+INSERT INTO `facility` (`name`) VALUES ('CTMH | Doctors Hospital');
 #EndIf
 
 #IfNotRow facility name Da Vinci Wellness Centre
-INSERT INTO `facility` (`name`, `active`) VALUES ('Da Vinci Wellness Centre', 1);
+INSERT INTO `facility` (`name`) VALUES ('Da Vinci Wellness Centre');
 #EndIf
 
 #IfNotRow facility name Doctors Express
-INSERT INTO `facility` (`name`, `active`) VALUES ('Doctors Express', 1);
+INSERT INTO `facility` (`name`) VALUES ('Doctors Express');
 #EndIf
 
-#IfNotRow facility name Dr. Foley's Eye Clinic
-INSERT INTO `facility` (`name`, `active`) VALUES ("Dr. Foley's Eye Clinic", 1);
+-- Apostrophe in name cannot be used in #IfNotRow — use WHERE NOT EXISTS instead
+#IfTable facility
+INSERT INTO `facility` (`name`) SELECT "Dr. Foley's Eye Clinic" FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM `facility` WHERE `name` = "Dr. Foley's Eye Clinic");
 #EndIf
 
 #IfNotRow facility name ENT in Cayman
-INSERT INTO `facility` (`name`, `active`) VALUES ('ENT in Cayman', 1);
+INSERT INTO `facility` (`name`) VALUES ('ENT in Cayman');
 #EndIf
 
 #IfNotRow facility name Grand Pavilion Centre
-INSERT INTO `facility` (`name`, `active`) VALUES ('Grand Pavilion Centre', 1);
+INSERT INTO `facility` (`name`) VALUES ('Grand Pavilion Centre');
 #EndIf
 
 #IfNotRow facility name Health City Cayman Islands
-INSERT INTO `facility` (`name`, `active`) VALUES ('Health City Cayman Islands', 1);
+INSERT INTO `facility` (`name`) VALUES ('Health City Cayman Islands');
 #EndIf
 
 #IfNotRow facility name Health Services Authority
-INSERT INTO `facility` (`name`, `active`) VALUES ('Health Services Authority', 1);
+INSERT INTO `facility` (`name`) VALUES ('Health Services Authority');
 #EndIf
 
 #IfNotRow facility name Helix Healthcare
-INSERT INTO `facility` (`name`, `active`) VALUES ('Helix Healthcare', 1);
+INSERT INTO `facility` (`name`) VALUES ('Helix Healthcare');
 #EndIf
 
 #IfNotRow facility name Infinite Mind Care
-INSERT INTO `facility` (`name`, `active`) VALUES ('Infinite Mind Care', 1);
+INSERT INTO `facility` (`name`) VALUES ('Infinite Mind Care');
 #EndIf
 
 #IfNotRow facility name Infinity Health
-INSERT INTO `facility` (`name`, `active`) VALUES ('Infinity Health', 1);
+INSERT INTO `facility` (`name`) VALUES ('Infinity Health');
 #EndIf
 
 #IfNotRow facility name Integra Healthcare Ltd.
-INSERT INTO `facility` (`name`, `active`) VALUES ('Integra Healthcare Ltd.', 1);
+INSERT INTO `facility` (`name`) VALUES ('Integra Healthcare Ltd.');
 #EndIf
 
 #IfNotRow facility name Island Medical Specialists Cayman Ltd.
-INSERT INTO `facility` (`name`, `active`) VALUES ('Island Medical Specialists Cayman Ltd.', 1);
+INSERT INTO `facility` (`name`) VALUES ('Island Medical Specialists Cayman Ltd.');
 #EndIf
 
 #IfNotRow facility name Novo Clinic Cayman
-INSERT INTO `facility` (`name`, `active`) VALUES ('Novo Clinic Cayman', 1);
+INSERT INTO `facility` (`name`) VALUES ('Novo Clinic Cayman');
 #EndIf
 
 #IfNotRow facility name Ocean Med
-INSERT INTO `facility` (`name`, `active`) VALUES ('Ocean Med', 1);
+INSERT INTO `facility` (`name`) VALUES ('Ocean Med');
 #EndIf
 
 #IfNotRow facility name Palm Road Medical Ltd.
-INSERT INTO `facility` (`name`, `active`) VALUES ('Palm Road Medical Ltd.', 1);
+INSERT INTO `facility` (`name`) VALUES ('Palm Road Medical Ltd.');
 #EndIf
 
 #IfNotRow facility name Royale Medical & Wellness Center
-INSERT INTO `facility` (`name`, `active`) VALUES ('Royale Medical & Wellness Center', 1);
+INSERT INTO `facility` (`name`) VALUES ('Royale Medical & Wellness Center');
 #EndIf
 
 #IfNotRow facility name Sedano Medical Group
-INSERT INTO `facility` (`name`, `active`) VALUES ('Sedano Medical Group', 1);
+INSERT INTO `facility` (`name`) VALUES ('Sedano Medical Group');
 #EndIf
 
 #IfNotRow facility name Synergy Chiropractic & Physiotherapy
-INSERT INTO `facility` (`name`, `active`) VALUES ('Synergy Chiropractic & Physiotherapy', 1);
+INSERT INTO `facility` (`name`) VALUES ('Synergy Chiropractic & Physiotherapy');
 #EndIf
 
-#IfNotRow facility name The Children's Clinic Cayman
-INSERT INTO `facility` (`name`, `active`) VALUES ("The Children's Clinic Cayman", 1);
+-- Apostrophe in name cannot be used in #IfNotRow — use WHERE NOT EXISTS instead
+#IfTable facility
+INSERT INTO `facility` (`name`) SELECT "The Children's Clinic Cayman" FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM `facility` WHERE `name` = "The Children's Clinic Cayman");
+#EndIf
 #EndIf
