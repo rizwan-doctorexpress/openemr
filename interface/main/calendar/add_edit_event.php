@@ -980,6 +980,20 @@ if ($_GET['group'] == true) {
     $cattype = 3;
 }
 
+// When editing an existing appointment, derive cattype from the appointment's
+// own category so the dropdown always shows the correct options regardless of
+// which tab (Patient/Provider) is active. Prevents eCW patient categories
+// (cattype=0) from disappearing when the Provider tab is selected.
+if ($eid && !empty($row['pc_catid'])) {
+    $apptcat = sqlQuery(
+        "SELECT pc_cattype FROM openemr_postcalendar_categories WHERE pc_catid = ?",
+        [$row['pc_catid']]
+    );
+    if (isset($apptcat['pc_cattype'])) {
+        $cattype = (int)$apptcat['pc_cattype'];
+    }
+}
+
 $cres = sqlStatement("SELECT pc_catid, pc_cattype, pc_catname, " .
 "pc_recurrtype, pc_duration, pc_end_all_day " .
 "FROM openemr_postcalendar_categories where pc_active = 1 ORDER BY pc_seq");
