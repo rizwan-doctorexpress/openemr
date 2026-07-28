@@ -198,10 +198,27 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
         $d1 . hl7Phone($row['phone_biz'] ?? '') .  // PID-14: Phone Business
         $d0;
 
-    // ---- PV1 - Patient Visit (minimal) ----
+    // ---- PV1 - Patient Visit ----
     $out .= "PV1" .
         $d1 . "1" .                                // PV1-1: Set ID
         $d1 . "O" .                                // PV1-2: Patient Class (O=Outpatient)
+        $d1 .                                      // PV1-3: Assigned Patient Location
+        $d1 .                                      // PV1-4: Admission Type
+        $d1 .                                      // PV1-5: Preadmit Number
+        $d1 .                                      // PV1-6: Prior Patient Location
+        $d1 .                                      // PV1-7: Attending Doctor
+        $d1 .                                      // PV1-8: Referring Doctor
+        $d1 .                                      // PV1-9: Consulting Doctor
+        $d1 .                                      // PV1-10: Hospital Service
+        $d1 .                                      // PV1-11: Temporary Location
+        $d1 .                                      // PV1-12: Preadmit Test Indicator
+        $d1 .                                      // PV1-13: Re-admission Indicator
+        $d1 .                                      // PV1-14: Admit Source
+        $d1 .                                      // PV1-15: Ambulatory Status
+        $d1 .                                      // PV1-16: VIP Indicator
+        $d1 .                                      // PV1-17: Admitting Doctor
+        $d1 .                                      // PV1-18: Patient Type
+        $d1 . $pc_eid .                            // PV1-19: Visit Number (OpenEMR pc_eid — required by eCW)
         $d0;
 
     // ---- AIG - Appointment Information - General Resource (Provider) ----

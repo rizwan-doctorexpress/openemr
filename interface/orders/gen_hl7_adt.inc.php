@@ -113,7 +113,7 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
     $out .= "PID" .
         $d1 . "1" .                                // PID-1: Set ID
         $d1 . ($pdrow['pubpid'] ?: $pdrow['pid']) .   // PID-2: eCW Account Number / Patient MRN
-        $d1 . $pdrow['pid'] .                      // PID-3: External Patient ID (Vendor MRN)
+        $d1 .                                      // PID-3: External Patient ID — left empty; eCW matches by PID-2 (Account Number). Sending pid here caused "EXT MRN associated to different patient" errors in eCW when test data had MRN conflicts.
         $d1 .                                      // PID-4: Alternate Patient ID
         $d1 . hl7Text($pdrow['lname']) .
             $d2 . hl7Text($pdrow['fname']) .
