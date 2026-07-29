@@ -107,16 +107,16 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         $d0;
 
     // ---- PID - Patient Identification ----
-    // eCW spec (Appendix 3):
+    // eCW field mapping:
     //   PID-2 = eCW Account Number (pubpid, or our pid before eCW syncs back)
-    //   PID-3 = External/Vendor MRN — empty on A04 (new patient), OpenEMR pid on A08/A11
-    //   PID-4 = Alternate Patient ID = eCW Account Number (same as PID-2, per spec samples)
+    //   PID-3 = External/Vendor MRN = OpenEMR pid — always required for all event types
+    //           (eCW rejects blank EXT MRN even on A04 when PID-2 is not a known eCW account)
+    //   PID-4 = Alternate Patient ID = same as PID-2, per eCW spec Appendix 3 samples
     $pid2 = $pdrow['pubpid'] ?: $pdrow['pid'];
-    $pid3 = ($event_type === 'A04') ? '' : $pdrow['pid'];
     $out .= "PID" .
         $d1 . "1" .                                // PID-1: Set ID
         $d1 . $pid2 .                              // PID-2: eCW Account Number
-        $d1 . $pid3 .                              // PID-3: External MRN — empty for A04, pid for A08/A11
+        $d1 . $pdrow['pid'] .                      // PID-3: External MRN (OpenEMR pid) — always required
         $d1 . $pid2 .                              // PID-4: Alternate Patient ID (= PID-2, per eCW spec samples)
         $d1 . hl7Text($pdrow['lname']) .
             $d2 . hl7Text($pdrow['fname']) .

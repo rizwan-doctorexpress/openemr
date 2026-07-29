@@ -445,15 +445,14 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
 
     // PID-2 / PID-4: eCW account number (pubpid, or pid before eCW syncs back)
     $pid2 = $pdrow['pubpid'] ?: $pdrow['pid'];
-    // PID-3: empty for A04 (new patient — no ext MRN yet), OpenEMR pid for A08/A11
-    $pid3 = ($event_type === 'A04') ? '' : $pdrow['pid'];
 
     return array(
         // Patient
-        // PID-3 (EXT MRN): empty on A04, OpenEMR pid on A08/A11 (per eCW spec Appendix 3)
-        '{patient.pid}'        => $pid3,
+        // PID-3 (EXT MRN): OpenEMR pid — always required for all event types
+        // eCW rejects blank EXT MRN on A04 when PID-2 is not a known eCW account
+        '{patient.pid}'        => $pdrow['pid'],
         '{patient.pubpid}'     => $pid2,
-        // PID-4 (Alternate ID): same as PID-2 per eCW spec samples
+        // PID-4 (Alternate ID): same as PID-2 per eCW spec Appendix 3 samples
         '{patient.alt_id}'     => $pid2,
         '{patient.fname}'      => hl7Text($pdrow['fname'] ?? ''),
         '{patient.lname}'      => hl7Text($pdrow['lname'] ?? ''),
