@@ -445,7 +445,9 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
 
     return array(
         // Patient
-        '{patient.pid}'        => $pdrow['pid'],
+        // PID-3 (EXT MRN): empty for A04 per eCW spec sample — no EXT MRN on initial registration.
+        // A08/A11 send pid so eCW can set/verify the EXT MRN for the existing patient.
+        '{patient.pid}'        => ($event_type === 'A04') ? '' : $pdrow['pid'],
         '{patient.pubpid}'     => $pdrow['pubpid'] ?? $pdrow['pid'],
         '{patient.fname}'      => hl7Text($pdrow['fname'] ?? ''),
         '{patient.lname}'      => hl7Text($pdrow['lname'] ?? ''),

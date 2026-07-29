@@ -113,7 +113,7 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
     $out .= "PID" .
         $d1 . "1" .                                // PID-1: Set ID
         $d1 . ($pdrow['pubpid'] ?: $pdrow['pid']) .   // PID-2: eCW Account Number / Patient MRN
-        $d1 . $pdrow['pid'] .                      // PID-3: External Patient ID (Vendor MRN — OpenEMR internal pid)
+        $d1 . ($event_type === 'A04' ? '' : $pdrow['pid']) . // PID-3: empty for A04 (eCW spec sample), pid for A08/A11
         $d1 .                                      // PID-4: Alternate Patient ID
         $d1 . hl7Text($pdrow['lname']) .
             $d2 . hl7Text($pdrow['fname']) .
