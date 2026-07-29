@@ -404,3 +404,74 @@ FROM DUAL
 WHERE NOT EXISTS (
   SELECT 1 FROM `hl7_message_templates` WHERE `message_type` = 'SIU^S22' AND `is_default` = 1
 );
+
+-- ============================================================
+-- Fix: Rebuild ADT HL7 templates to match eCW ADT Inbound spec (Jul 2025)
+-- ============================================================
+-- Changes per spec (Appendix 3 sample messages):
+--   PID-2 = eCW Account Number (pubpid, or pid before sync-back)
+--   PID-3 = External MRN: empty on A04 (new patient), OpenEMR pid on A08/A11
+--   PID-4 = Alternate Patient ID = same as PID-2 (was missing entirely)
+--   PV1-2 = empty (Not supported per spec)
+--   PV1-7 = Attending Doctor NPI^Last^First^MI (Optional)
+--   PV1-8 = Referring Doctor NPI^Last^First^MI (Optional)
+-- The same template body works for A04/A08/A11 — {patient.pid} resolves
+-- to empty for A04 and to the OpenEMR pid for A08/A11 at runtime.
+-- Safe to run multiple times (idempotent via full body replace).
+-- ============================================================
+
+SET @adt_body = CONCAT(
+  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4', CHAR(13),
+  'EVN|{event.type}|{sys.timestamp}', CHAR(13),
+  'PID|1|{patient.pubpid}|{patient.pid}|{patient.alt_id}|{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}', CHAR(13),
+  'PV1|1||||||{provider.att_full}|{provider.ref_full}||'
+);
+
+-- Update all existing active ADT templates
+UPDATE `hl7_message_templates`
+SET `template_body` = @adt_body
+WHERE `message_type` IN ('ADT^A04', 'ADT^A08', 'ADT^A11')
+  AND `is_default` = 1
+  AND `active` = 1;
+
+-- Seed A04 if it doesn't exist
+INSERT INTO `hl7_message_templates`
+  (`template_name`, `message_type`, `template_body`, `description`, `is_default`, `active`)
+SELECT
+  'Default ADT^A04 (eCW-compatible)',
+  'ADT^A04',
+  @adt_body,
+  'Default template for ADT^A04 new patient registration push to eCW',
+  1, 1
+FROM DUAL
+WHERE NOT EXISTS (
+  SELECT 1 FROM `hl7_message_templates` WHERE `message_type` = 'ADT^A04' AND `is_default` = 1
+);
+
+-- Seed A08 if it doesn't exist
+INSERT INTO `hl7_message_templates`
+  (`template_name`, `message_type`, `template_body`, `description`, `is_default`, `active`)
+SELECT
+  'Default ADT^A08 (eCW-compatible)',
+  'ADT^A08',
+  @adt_body,
+  'Default template for ADT^A08 patient update push to eCW',
+  1, 1
+FROM DUAL
+WHERE NOT EXISTS (
+  SELECT 1 FROM `hl7_message_templates` WHERE `message_type` = 'ADT^A08' AND `is_default` = 1
+);
+
+-- Seed A11 if it doesn't exist
+INSERT INTO `hl7_message_templates`
+  (`template_name`, `message_type`, `template_body`, `description`, `is_default`, `active`)
+SELECT
+  'Default ADT^A11 (eCW-compatible)',
+  'ADT^A11',
+  @adt_body,
+  'Default template for ADT^A11 patient cancel registration push to eCW',
+  1, 1
+FROM DUAL
+WHERE NOT EXISTS (
+  SELECT 1 FROM `hl7_message_templates` WHERE `message_type` = 'ADT^A11' AND `is_default` = 1
+);
