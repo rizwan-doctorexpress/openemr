@@ -164,36 +164,6 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
 }
 
 /**
- * Format SSN as digits only (no dashes) for eCW.
- * eCW sample: 999999999 (not 999-99-9999)
- *
- * @param  string $s Raw SSN value.
- * @return string    SSN with only digits, or empty string.
- */
-function hl7SSNRaw($s)
-{
-    $digits = preg_replace('/\D/', '', $s);
-    return (strlen($digits) === 9) ? $digits : '';
-}
-
-/**
- * Format phone number as 10 digits only for eCW.
- * eCW sample: 5085085085 (not (508)508-5085)
- *
- * @param  string $s Raw phone value with any formatting.
- * @return string    10 digits only, or empty string if not a valid US phone.
- */
-function hl7PhoneDigits($s)
-{
-    $digits = preg_replace('/\D/', '', $s);
-    // Handle 11-digit numbers starting with 1 (country code)
-    if (strlen($digits) === 11 && $digits[0] === '1') {
-        $digits = substr($digits, 1);
-    }
-    return (strlen($digits) === 10) ? $digits : '';
-}
-
-/**
  * Format a provider for HL7 PV1 segment: NPI^Last^First^MI
  *
  * @param  array  $pdrow  Patient data row with joined provider columns.
