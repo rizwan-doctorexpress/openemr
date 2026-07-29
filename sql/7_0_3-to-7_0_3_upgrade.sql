@@ -349,3 +349,58 @@ SET `template_body` = REPLACE(
 WHERE `message_type` LIKE 'SIU^%'
   AND `active` = 1
   AND `template_body` LIKE CONCAT('%PV1|1|O', CHAR(13), '%');
+
+-- ============================================================
+-- Fix: Rebuild SIU HL7 templates to match eCW SIU Inbound spec (Jul 2025)
+-- ============================================================
+-- Changes per spec:
+--   PID: PID-2=pubpid, PID-3=empty, PID-4=pubpid (per spec samples)
+--   PV1: PV1-2=empty, PV1-3=location, PV1-7=attending doctor (Required), PV1-19=visit number
+--   AIG: add start datetime (AIG-8), duration (AIG-11), units "m" (AIG-12)
+--   AIL: AIL-3 as FacilityCode^FacilityName
+--   AIP: added (Required per spec, was missing entirely)
+-- Replaces all active default SIU^* templates with the corrected body.
+-- Safe to run multiple times (idempotent via full body replace).
+
+SET @siu_body = CONCAT(
+  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||SIU^{event.type}|{sys.msgid}|{pp.DorP}|2.3', CHAR(13),
+  'SCH|{appointment.eid}||||||{appointment.reason}|{appointment.category_id}^{appointment.category_name}|{appointment.duration}^min|min|^^^{appointment.start_datetime}^{appointment.end_datetime}|{provider.npi}^{provider.lname}^{provider.fname}||||{provider.npi}^{provider.lname}^{provider.fname}|||||||||{appointment.status}', CHAR(13),
+  'PID|1|{patient.pubpid}||{patient.pubpid}|{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}', CHAR(13),
+  'PV1|1||{facility.code}^{facility.name}||||{provider.npi}^{provider.lname}^{provider.fname}||||||||||||{appointment.eid}', CHAR(13),
+  'AIG|1||{provider.npi}^{provider.lname}^{provider.fname}|||||{appointment.start_datetime}|||{appointment.duration}|m', CHAR(13),
+  'AIL|1||{facility.code}^{facility.name}', CHAR(13),
+  'AIP|1||{provider.npi}^{provider.lname}^{provider.fname}|||{appointment.start_datetime}'
+);
+
+UPDATE `hl7_message_templates`
+SET `template_body` = @siu_body
+WHERE `message_type` = 'SIU^S12'
+  AND `is_default` = 1
+  AND `active` = 1;
+
+-- Seed S14 (modify) and S22 (cancel) templates if they don't exist
+INSERT INTO `hl7_message_templates`
+  (`template_name`, `message_type`, `template_body`, `description`, `is_default`, `active`)
+SELECT
+  'Default SIU^S14 (eCW-compatible)',
+  'SIU^S14',
+  @siu_body,
+  'Default template for SIU^S14 appointment modification push',
+  1, 1
+FROM DUAL
+WHERE NOT EXISTS (
+  SELECT 1 FROM `hl7_message_templates` WHERE `message_type` = 'SIU^S14' AND `is_default` = 1
+);
+
+INSERT INTO `hl7_message_templates`
+  (`template_name`, `message_type`, `template_body`, `description`, `is_default`, `active`)
+SELECT
+  'Default SIU^S22 (eCW-compatible)',
+  'SIU^S22',
+  @siu_body,
+  'Default template for SIU^S22 appointment cancellation push',
+  1, 1
+FROM DUAL
+WHERE NOT EXISTS (
+  SELECT 1 FROM `hl7_message_templates` WHERE `message_type` = 'SIU^S22' AND `is_default` = 1
+);

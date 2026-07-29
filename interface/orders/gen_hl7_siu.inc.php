@@ -44,7 +44,7 @@ function gen_hl7_siu($eid, $ppid, $event_type, &$out)
         "pd.pid, pd.pubpid, pd.fname, pd.lname, pd.mname, pd.DOB, pd.ss, " .
         "pd.phone_home, pd.phone_biz, pd.sex, pd.street, pd.city, pd.state, pd.postal_code, " .
         "u.npi AS provider_npi, u.lname AS provider_lname, u.fname AS provider_fname, " .
-        "f.name AS facility_name, " .
+        "f.name AS facility_name, f.facility_code AS facility_code, " .
         "cat.pc_catname AS category_name " .
         "FROM openemr_postcalendar_events e " .
         "LEFT JOIN patient_data pd ON pd.pid = e.pc_pid " .
@@ -170,15 +170,16 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
         $d0;
 
     // ---- PID - Patient Identification ----
+    // eCW SIU Inbound spec: PID-2=eCW account (pubpid), PID-3=empty, PID-4=pubpid (per spec samples)
     $pid = $row['pid'] ?? $row['pc_pid'] ?? '';
     $pubpid = $row['pubpid'] ?? $pid;
     $out .= "PID" .
         $d1 . "1" .                                // PID-1: Set ID
-        $d1 . $pubpid .                            // PID-2: Patient ID (External)
-        $d1 . $pid .                               // PID-3: Patient ID (Internal)
-        $d1 .                                      // PID-4: Alternate Patient ID
+        $d1 . $pubpid .                            // PID-2: eCW Account Number (pubpid)
+        $d1 .                                      // PID-3: empty (per spec sample — not OpenEMR internal pid)
+        $d1 . $pubpid .                            // PID-4: Alternate Patient ID (same as PID-2 per spec)
         $d1 . hl7Text($row['lname'] ?? '') .
-            $d2 . hl7Text($row['fname'] ?? '');     // PID-5: Patient Name
+            $d2 . hl7Text($row['fname'] ?? '');     // PID-5: Patient Name (Last^First)
     if (!empty($row['mname'])) {
         $out .= $d2 . hl7Text($row['mname']);
     }
@@ -194,19 +195,24 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
             $d2 . hl7Text($row['state'] ?? '') .
             $d2 . hl7Zip($row['postal_code'] ?? '') . // PID-11: Patient Address
         $d1 .                                      // PID-12: County Code
-        $d1 . hl7Phone($row['phone_home'] ?? '') . // PID-13: Phone Home
-        $d1 . hl7Phone($row['phone_biz'] ?? '') .  // PID-14: Phone Business
+        $d1 . hl7PhoneDigits($row['phone_home'] ?? '') . // PID-13: Phone Home (digits only per eCW spec)
+        $d1 . hl7PhoneDigits($row['phone_biz'] ?? '') .  // PID-14: Phone Business (digits only per eCW spec)
         $d0;
 
     // ---- PV1 - Patient Visit ----
+    // eCW SIU spec: PV1-2 not supported (empty), PV1-3=Location, PV1-7=Attending (Required), PV1-19=Visit Number (Required)
+    $facility_code = $row['facility_code'] ?? '';
+    $facility_loc  = hl7Text($facility_code) . $d2 . hl7Text($row['facility_name'] ?? '');
     $out .= "PV1" .
         $d1 . "1" .                                // PV1-1: Set ID
-        $d1 . "O" .                                // PV1-2: Patient Class (O=Outpatient)
-        $d1 .                                      // PV1-3: Assigned Patient Location
+        $d1 .                                      // PV1-2: Patient Class (not supported per eCW spec)
+        $d1 . $facility_loc .                      // PV1-3: Location (FacilityCode^FacilityName)
         $d1 .                                      // PV1-4: Admission Type
         $d1 .                                      // PV1-5: Preadmit Number
         $d1 .                                      // PV1-6: Prior Patient Location
-        $d1 .                                      // PV1-7: Attending Doctor
+        $d1 . hl7Text($row['provider_npi'] ?? '') .
+            $d2 . hl7Text($row['provider_lname'] ?? '') .
+            $d2 . hl7Text($row['provider_fname'] ?? '') . // PV1-7: Attending Doctor (NPI^Last^First) — Required
         $d1 .                                      // PV1-8: Referring Doctor
         $d1 .                                      // PV1-9: Consulting Doctor
         $d1 .                                      // PV1-10: Hospital Service
@@ -218,7 +224,7 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
         $d1 .                                      // PV1-16: VIP Indicator
         $d1 .                                      // PV1-17: Admitting Doctor
         $d1 .                                      // PV1-18: Patient Type
-        $d1 . $pc_eid .                            // PV1-19: Visit Number (OpenEMR pc_eid — required by eCW)
+        $d1 . $pc_eid .                            // PV1-19: Visit Number (pc_eid — Required by eCW)
         $d0;
 
     // ---- AIG - Appointment Information - General Resource (Provider) ----
@@ -227,14 +233,36 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
         $d1 .                                      // AIG-2: Segment Action Code
         $d1 . hl7Text($row['provider_npi'] ?? '') .
             $d2 . hl7Text($row['provider_lname'] ?? '') .
-            $d2 . hl7Text($row['provider_fname'] ?? '') . // AIG-3: Resource ID
+            $d2 . hl7Text($row['provider_fname'] ?? '') . // AIG-3: Resource ID (NPI^Last^First)
+        $d1 .                                      // AIG-4
+        $d1 .                                      // AIG-5
+        $d1 .                                      // AIG-6
+        $d1 .                                      // AIG-7
+        $d1 . $start_datetime .                    // AIG-8: Start Date/Time
+        $d1 .                                      // AIG-9
+        $d1 .                                      // AIG-10
+        $d1 . $duration_minutes .                  // AIG-11: Duration
+        $d1 . 'm' .                                // AIG-12: Duration Units (m=minutes)
         $d0;
 
     // ---- AIL - Appointment Information - Location Resource ----
     $out .= "AIL" .
         $d1 . "1" .                                // AIL-1: Set ID
         $d1 .                                      // AIL-2: Segment Action Code
-        $d1 . hl7Text($row['facility_name'] ?? '') . // AIL-3: Location Resource ID
+        $d1 . $facility_loc .                      // AIL-3: Location Resource ID (FacilityCode^FacilityName)
+        $d0;
+
+    // ---- AIP - Appointment Information - Personnel Resource ----
+    // Required by eCW SIU Inbound spec
+    $out .= "AIP" .
+        $d1 . "1" .                                // AIP-1: Set ID
+        $d1 .                                      // AIP-2: Segment Action Code
+        $d1 . hl7Text($row['provider_npi'] ?? '') .
+            $d2 . hl7Text($row['provider_lname'] ?? '') .
+            $d2 . hl7Text($row['provider_fname'] ?? '') . // AIP-3: Personnel Resource ID (NPI^Last^First)
+        $d1 .                                      // AIP-4: Resource Role
+        $d1 .                                      // AIP-5
+        $d1 . $start_datetime .                    // AIP-6: Start Date/Time
         $d0;
 
     return '';

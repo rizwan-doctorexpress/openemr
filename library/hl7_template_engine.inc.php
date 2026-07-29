@@ -531,22 +531,25 @@ function build_siu_placeholders($row, $pprow, $event_type, $today)
 
     $pid = $row['pid'] ?? $row['pc_pid'] ?? '';
 
+    $pubpid = $row['pubpid'] ?? $pid;
+
     return array(
         // Patient
-        '{patient.pid}'        => $pid,
-        '{patient.pubpid}'     => $row['pubpid'] ?? $pid,
-        '{patient.fname}'      => hl7Text($row['fname'] ?? ''),
-        '{patient.lname}'      => hl7Text($row['lname'] ?? ''),
-        '{patient.mname}'      => hl7Text($row['mname'] ?? ''),
-        '{patient.dob}'        => hl7Date($row['DOB'] ?? ''),
-        '{patient.sex}'        => hl7Sex($row['sex'] ?? ''),
-        '{patient.street}'     => hl7Text($row['street'] ?? ''),
-        '{patient.city}'       => hl7Text($row['city'] ?? ''),
-        '{patient.state}'      => hl7Text($row['state'] ?? ''),
-        '{patient.zip}'        => hl7Zip($row['postal_code'] ?? ''),
-        '{patient.phone_home}' => hl7Phone($row['phone_home'] ?? ''),
-        '{patient.phone_biz}'  => hl7Phone($row['phone_biz'] ?? ''),
-        '{patient.ss}'         => hl7SSN($row['ss'] ?? ''),
+        // PID-3: empty per eCW SIU Inbound spec samples (PID-2=eCW account, PID-3=empty, PID-4=account)
+        '{patient.pid}'          => '',
+        '{patient.pubpid}'       => $pubpid,
+        '{patient.fname}'        => hl7Text($row['fname'] ?? ''),
+        '{patient.lname}'        => hl7Text($row['lname'] ?? ''),
+        '{patient.mname}'        => hl7Text($row['mname'] ?? ''),
+        '{patient.dob}'          => hl7Date($row['DOB'] ?? ''),
+        '{patient.sex}'          => hl7Sex($row['sex'] ?? ''),
+        '{patient.street}'       => hl7Text($row['street'] ?? ''),
+        '{patient.city}'         => hl7Text($row['city'] ?? ''),
+        '{patient.state}'        => hl7Text($row['state'] ?? ''),
+        '{patient.zip}'          => hl7Zip($row['postal_code'] ?? ''),
+        '{patient.phone_home}'   => hl7PhoneDigits($row['phone_home'] ?? ''), // digits only per eCW spec
+        '{patient.phone_biz}'    => hl7PhoneDigits($row['phone_biz'] ?? ''),  // digits only per eCW spec
+        '{patient.ss}'           => hl7SSN($row['ss'] ?? ''),
 
         // Provider
         '{provider.npi}'   => hl7Text($row['provider_npi'] ?? ''),
@@ -568,6 +571,7 @@ function build_siu_placeholders($row, $pprow, $event_type, $today)
 
         // Facility
         '{facility.name}' => hl7Text($row['facility_name'] ?? ''),
+        '{facility.code}' => hl7Text($row['facility_code'] ?? ''),
 
         // Procedure provider / endpoint
         '{pp.send_app_id}' => $pprow['send_app_id'] ?? '',
