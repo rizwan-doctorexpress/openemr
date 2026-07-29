@@ -1,8 +1,8 @@
 # eCW SIU Outbound Integration (eCW -> OIE -> OpenEMR)
 
-> **Last updated:** June 17, 2026
+> **Last updated:** July 28, 2026
 >
-> **Status:** Tested end-to-end on Local Dev environment — working (S12, S13, S15)
+> **Status:** Tested end-to-end on Live Dev Server (dev-openemr.doctorsexpress.ky) with real eCW — working ✅ (S12, S14, S22 confirmed July 28, 2026)
 
 ## Overview
 
@@ -15,8 +15,10 @@ This document covers the **SIU Outbound** interface — eCW sends HL7 SIU (Sched
 | Event Type | eCW Trigger | OpenEMR Action |
 |------------|-------------|----------------|
 | `SIU^S12` | Appointment booked in eCW | Create new appointment |
-| `SIU^S13` | Appointment rescheduled in eCW | Update existing appointment (or create if not found) |
-| `SIU^S15` | Appointment cancelled in eCW | Cancel appointment (set status to `x`) |
+| `SIU^S14` | Appointment modified in eCW | Update existing appointment (or create if not found) |
+| `SIU^S22` | Appointment cancelled in eCW | Cancel appointment (set status to `x`) |
+
+> **Note:** eCW sends `S14` for appointment modifications and `S22` for cancellations (confirmed via production testing July 28, 2026). These differ from the HL7 2.3 base standard event codes S13 and S15. The handler treats S14 the same as S13 (update) and S22 the same as S15 (cancel).
 
 ---
 
@@ -32,30 +34,47 @@ This means:
 
 ### 2. Provider Should Exist in OpenEMR (Recommended, Not Mandatory)
 
-eCW sends the provider in the SIU message in three places:
-- **SCH-12** (Placer Contact Person): `NPI^LastName^FirstName`
-- **SCH-16** (Filler Contact Person): `NPI^LastName^FirstName`
-- **AIG-3** (Resource ID): `NPI^LastName^FirstName`
+eCW sends the provider in the SIU message in multiple segments:
+- **AIG-3** (General Resource ID): `NPI^LastName^FirstName`
+- **AIP-3** (Personnel): `NPI^LastName^FirstName`
+- **PV1-7** (Attending Provider): `NPI^LastName^FirstName`
 
-The handler matches the provider by **NPI** from AIG-3 against the OpenEMR `users` table:
+The handler tries to match the provider using a priority chain:
 
-```php
-$provrow = sqlQuery("SELECT id FROM users WHERE npi = ?", [$prov_npi]);
-```
+| Priority | Source | Match Method |
+|----------|--------|--------------|
+| 1 | AIG-3 component[0] | NPI exact match against `users.npi` |
+| 2 | AIP-3 component[0] | NPI exact match against `users.npi` |
+| 3 | PV1-7 component[0] | NPI exact match against `users.npi` |
+| 4 | AIP-3 / PV1-7 | lname + fname LIKE match (handles missing NPI and middle initial) |
+
+> **Note:** eCW often sends an empty NPI component (`^Buys^Philip`). In that case NPI matching is skipped and the handler falls back to name matching: `WHERE LOWER(lname) = ? AND LOWER(fname) LIKE ?`
 
 | Scenario | Result |
 |----------|--------|
 | Provider NPI matches a user in OpenEMR | Appointment assigned to that provider (`pc_aid = user.id`) |
-| Provider NPI not found in OpenEMR | Appointment created but **unassigned** (`pc_aid = 0`) — no error |
-| AIG segment missing from message | Appointment created but unassigned (`pc_aid = 0`) — no error |
+| NPI empty but name matches a user | Appointment assigned to that provider via name fallback |
+| Provider not found by NPI or name | Appointment created but **unassigned** (`pc_aid = 0`) — no error |
+| All provider segments missing | Appointment created but unassigned (`pc_aid = 0`) — no error |
 
-To have appointments properly assigned, ensure providers exist in OpenEMR's `users` table with matching NPIs **before** SIU messages start flowing.
+To have appointments properly assigned, ensure providers exist in OpenEMR's `users` table with `authorized=1` and `calendar=1` **before** SIU messages start flowing (see sql_upgrade.php prerequisite below).
 
-### 3. Correct Deployment Order
+### 3. eCW Calendar Data Must Be Seeded in OpenEMR (Mandatory)
+
+Before appointments flow in, run `/sql_upgrade.php` (select version `7.0.3`) to seed:
+
+| Data | Table | Why Required |
+|------|-------|--------------|
+| eCW appointment categories (19) | `openemr_postcalendar_categories` | Category matching from SCH-8 |
+| eCW facility locations (30) | `facility` | Location matching from AIL-3; billing facility auto-detection |
+| eCW providers (Buys, Cervera Serrano, Eccles, Johnson, Mallick, Pliego Cosano) | `users` | Provider name/NPI matching from AIP-3/AIG-3; appear in appointment dropdown |
+| eCW status codes (PEN, ARR, COM, CNL, NS) | `list_options` (`apptstat`) | Status stored as-is; appear in appointment status dropdown |
+
+### 4. Correct Deployment Order
 
 ```
-Step 1: Enable ADT channel (CH-H) → sync all patients from eCW
-Step 2: Configure providers in OpenEMR with matching NPIs
+Step 1: Run /sql_upgrade.php → seed eCW providers, status codes, categories, facilities
+Step 2: Enable ADT channel (CH-H) → sync all patients from eCW
 Step 3: Enable SIU channel (CH-K) → sync appointments from eCW
 ```
 
@@ -64,7 +83,8 @@ Step 3: Enable SIU channel (CH-K) → sync appointments from eCW
 | Prerequisite | Required? | What happens if missing |
 |---|---|---|
 | Patient exists in OpenEMR with matching `pubpid` | **Yes, mandatory** | Message rejected with AE: "Cannot find matching patient" |
-| Provider exists in OpenEMR with matching NPI | Recommended | Appointment created but unassigned (`pc_aid = 0`) |
+| eCW calendar data seeded via `sql_upgrade.php` | **Yes** | Provider unassigned; status codes not selectable in dropdown |
+| Provider exists in OpenEMR (`authorized=1`, `calendar=1`) | Recommended | Appointment created but unassigned (`pc_aid = 0`) |
 | ADT sync completed before SIU | **Yes** (standard practice) | Patient won't exist, SIU fails |
 
 ---
@@ -127,17 +147,31 @@ Patient Matching (3-tier priority)
   |-- NO MATCH → return error "Cannot find matching patient" → AE
   |
   v
-Provider Matching (AIG-3)
-  |-- Extract NPI from AIG-3 first component
-  |-- Match against users.npi
+Provider Matching (4-tier priority)
+  |-- 1. AIG-3 component[0] NPI → users.npi
+  |-- 2. AIP-3 component[0] NPI → users.npi
+  |-- 3. PV1-7 component[0] NPI → users.npi
+  |-- 4. AIP-3 / PV1-7 lname+fname LIKE → users (handles empty NPI)
   |-- NO MATCH → provider_id = 0 (appointment still created, just unassigned)
   |
   v
 Appointment Data Extraction (SCH segment)
   |-- SCH-1:  eCW Appointment ID (stored in pc_hometext as [eCW:xxx])
-  |-- SCH-7:  Appointment reason
-  |-- SCH-11: Timing (^^duration^start_datetime^end_datetime)
-  |-- SCH-25: Appointment status
+  |-- SCH-8:  Appointment type/reason (stripped of eCW priority prefixes **, *, ., _)
+  |-- SCH-11: Timing — eCW sends start^end in components[0] and [1]
+  |-- SCH-25: Appointment status (checked in list_options first, then symbol map)
+  |
+  v
+Status Mapping (SCH-25 → pc_apptstatus)
+  |-- Check list_options WHERE list_id='apptstat' AND option_id = raw_code
+  |-- If found (e.g. PEN, ARR, COM, CNL, NS) → use as-is
+  |-- If not found → map via symbol table: PEN→-, ARR→@, COMP→!, CNL→x, NS→?
+  |-- Unknown code > 1 char → default to '-'
+  |
+  v
+Billing Facility Resolution
+  |-- Query: SELECT id FROM facility WHERE billing_location = 1 LIMIT 1
+  |-- Falls back to appointment facility if none flagged as billing
   |
   v
 Event Handling
@@ -332,27 +366,75 @@ Returns AE (Application Error) to the sender. The appointment is NOT created.
 
 ## Provider Matching
 
-Provider matching is done via the AIG segment:
+The handler uses a 4-tier priority chain across AIG, AIP, and PV1 segments. eCW often sends an empty NPI (`^Buys^Philip`), so name-based matching is the critical fallback.
+
+**Priority 1–3: NPI match**
 
 ```php
-$provider_id = 0;
-if (!empty($segments['AIG'])) {
-    $aig = $segments['AIG'][0];
-    $prov_parts = explode($d2, $aig[3] ?? '');
-    $prov_npi = $prov_parts[0] ?? '';
-    if (!empty($prov_npi)) {
-        $provrow = sqlQuery("SELECT id FROM users WHERE npi = ?", [$prov_npi]);
-        if (!empty($provrow['id'])) {
-            $provider_id = (int)$provrow['id'];
-        }
-    }
-}
+// Checks AIG-3[0], then AIP-3[0], then PV1-7[0]
+$provrow = sqlQuery("SELECT id FROM users WHERE npi = ? LIMIT 1", [$prov_npi]);
 ```
 
-- Extracts NPI from AIG-3 first component
-- Looks up `users.npi` in OpenEMR
-- If match found → `$provider_id` = user ID → appointment assigned to that provider
+**Priority 4: Name fallback (lname + fname LIKE)**
+
+```php
+// Handles empty NPI and middle initials ("Philip" matches "Philip W")
+$provrow = sqlQuery(
+    "SELECT id FROM users WHERE LOWER(lname) = LOWER(?) AND LOWER(fname) LIKE LOWER(?) AND active = 1 LIMIT 1",
+    [$prov_lname, $prov_fname . '%']
+);
+```
+
+- If any match found → `$provider_id` = user ID → `pc_aid` set on the appointment
 - If no match → `$provider_id` = 0 → appointment created but **unassigned** (no error)
+
+> **Required flags**: providers must have `authorized=1` and `calendar=1` to appear in the calendar UI dropdown. These are set by the sql_upgrade.php seed data.
+
+---
+
+## Status Matching
+
+The appointment status from SCH-25 is mapped to `pc_apptstatus` using a two-step lookup:
+
+**Step 1: Check list_options directly**
+
+```php
+$optCheck = sqlQuery(
+    "SELECT option_id FROM list_options WHERE list_id = 'apptstat' AND option_id = ? LIMIT 1",
+    [strtoupper($raw_status)]
+);
+```
+
+If found (e.g. `PEN`, `ARR`, `COM`, `CNL`, `NS`), the code is stored as-is. This means eCW status codes round-trip correctly without translation.
+
+**Step 2: Symbol fallback map**
+
+If the code is not in `list_options`, a static map is applied:
+
+| eCW Code | OpenEMR Symbol | Meaning |
+|----------|----------------|---------|
+| `PEN` | `-` | Pending (if not in list_options) |
+| `ARR` | `@` | Arrived |
+| `COMP` | `!` | Completed |
+| `CNL` | `x` | Cancelled |
+| `NS` / `NOSHOW` | `?` | No Show |
+
+> The sql_upgrade.php seeds `PEN`, `ARR`, `COM`, `CNL`, `NS` into `list_options` for `apptstat`, so Step 1 will match these directly and Step 2 is only a fallback for unknown codes.
+
+---
+
+## Billing Facility
+
+The billing facility (`pc_billing_location`) is auto-detected after the appointment facility is resolved:
+
+```php
+$billingFac = sqlQuery("SELECT id FROM facility WHERE billing_location = 1 ORDER BY id ASC LIMIT 1");
+$billing_facility_id = !empty($billingFac['id']) ? (int)$billingFac['id'] : $facility_id;
+```
+
+- If a facility is flagged as `billing_location = 1` in OpenEMR → that facility's ID is used
+- Otherwise → falls back to the appointment's location facility ID
+- Stored in `pc_billing_location` on both INSERT and UPDATE
 
 ---
 
@@ -370,11 +452,11 @@ Function: `siu_create_appointment()` at `mllp_inbound_handlers.inc.php:588`
 
 ```sql
 INSERT INTO openemr_postcalendar_events SET
-  uuid = ?, pc_pid = ?, pc_catid = 5, pc_title = 'Office Visit',
+  uuid = ?, pc_pid = ?, pc_catid = ?, pc_title = ?,
   pc_hometext = ?, pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?,
   pc_duration = ?, pc_apptstatus = ?, pc_aid = ?,
-  pc_informant = 1, pc_eventstatus = 1, pc_sharing = 1,
-  pc_facility = (SELECT id FROM facility ORDER BY billing_location DESC, id ASC LIMIT 1)
+  pc_facility = ?, pc_billing_location = ?,
+  pc_informant = 1, pc_eventstatus = 1, pc_sharing = 1
 ```
 
 ### SIU^S13 — Modify Appointment
@@ -390,6 +472,7 @@ If not found → **creates a new appointment** (falls back to S12 behavior).
 
 ```sql
 UPDATE openemr_postcalendar_events SET
+  pc_catid = ?, pc_title = ?, pc_facility = ?, pc_billing_location = ?,
   pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?, pc_duration = ?,
   pc_hometext = ?, pc_apptstatus = ?, pc_aid = ?
 WHERE pc_eid = ?
@@ -483,22 +566,35 @@ ports:
 
 | File | Action | Description |
 |------|--------|-------------|
-| `library/mllp_inbound_handlers.inc.php` | Modified | Fixed missing `'sex'` key bug in `receive_hl7_siu()`, reordered patient matching to pubpid-first |
+| `library/mllp_inbound_handlers.inc.php` | Modified | Fixed missing `'sex'` key bug; reordered patient matching to pubpid-first; added 4-tier provider matching with name fallback; added status lookup in list_options; added `pc_billing_location` auto-detection on INSERT/UPDATE |
 | `library/mllp_listener.php` | Modified | Added `fflush()` + `usleep(100ms)` before `fclose()` for ACK relay |
+| `sql/7_0_3-to-7_0_3_upgrade.sql` | **New** | Seeds eCW categories, facilities, providers, and appointment status codes via `sql_upgrade.php` |
 | `oie/channels/CH-K_MLLP_SIU_Inbound_eCW_Receiver.xml` | **New** | OIE channel for eCW SIU outbound on port 10008 |
 | `docker/development-easy/test_ecw_siu_sender.py` | **New** | Python MLLP test sender for SIU messages |
 | `docker-compose.yml` | Modified | Added port 10008 mapping for OIE |
 
-### Bug Fix: Missing 'sex' Key
+### Fix: Missing 'sex' Key
 
 The `receive_hl7_siu()` function had a bug where the `$ptarr` array passed to `match_patient()` was missing the `'sex'` key, causing an `Undefined array key "sex"` ErrorException. Fixed by adding `'sex' => $patient['sex']` to the array.
 
-### Bug Fix: Patient Matching Order
+### Fix: Patient Matching Order
 
 Reordered patient matching to prioritize pubpid (eCW Account Number) first, matching the ADT handler pattern:
 1. pubpid (PID-2) — most reliable for eCW integration
 2. SSN + name + DOB + sex — general matching
 3. PID-3 as internal pid — last resort
+
+### Fix: Provider Matching — 4-tier with Name Fallback
+
+Extended provider matching to check AIG-3, AIP-3, and PV1-7 in order, with a final name-based LIKE fallback for messages where eCW sends empty NPI (`^Buys^Philip`).
+
+### Fix: Status Code Round-Trip
+
+Status from SCH-25 now first checks `list_options` (`apptstat`) for a direct match before applying the symbol fallback map. Combined with the sql_upgrade seeding of PEN/ARR/COM/CNL/NS, eCW status codes now store and display correctly in OpenEMR.
+
+### Fix: Billing Facility (`pc_billing_location`)
+
+Both `siu_create_appointment()` and `siu_update_appointment()` now query `facility WHERE billing_location = 1` and populate `pc_billing_location`. Previously this field was always 0.
 
 ---
 
@@ -595,7 +691,7 @@ python3 docker/development-easy/test_ecw_siu_sender.py \
 | `--recv-app` | `OPENEMR` | Receiving Application (MSH-5) |
 | `--recv-fac` | `DE_FACILITY` | Receiving Facility (MSH-6) |
 
-### End-to-End Test Results
+### End-to-End Test Results (Local Dev)
 
 All three event types tested successfully on local dev:
 
@@ -612,6 +708,62 @@ All three event types tested successfully on local dev:
 [SENDER] Result: ACCEPTED (AA)
 → Same appointment cancelled: pc_apptstatus='x'
 ```
+
+### Production Test Results (Live Dev Server — July 28, 2026)
+
+Full end-to-end testing with real eCW after connectivity issues were resolved by the eCW team. All three event types confirmed working on production infrastructure.
+
+**Infrastructure**:
+- OIE: `195.26.240.104:8443` (CH-K on port 10008)
+- OpenEMR: `dev-openemr.doctorsexpress.ky` (MLLP listener port 6661)
+- Test patient: Adt, Test P20 | eCW Account No. 56138
+- Provider: Philip Buys | Facility: Aspire
+
+**SIU^S12 — Appointment Created (OIE Message ID: 199)**
+
+eCW booked a new appointment for patient Adt P20 and sent SIU^S12 to OIE.
+
+```
+[CH-K][SIU] NEW APPOINTMENT MESSAGE RECEIVED VIA MLLP
+[CH-K][MSH] Type: SIU^S12 | From: ECW/ | To: OPENEMR/
+[CH-K][SCH] Appt ID: <eCW appt id> | Reason: <reason> | Start: <datetime>
+[CH-K][PID] Patient: Adt, Test P20 | PubPID: 56138
+[CH-K][AIG] Provider: Buys, Philip
+[CH-K][AIL] Location: Aspire
+[CH-K][POST] SIU^S12 | DestStatus: SENT | ACK: AA
+```
+
+OIE Dashboard: Message ID 199 | Status: **Success ✅**
+
+**SIU^S14 — Appointment Modified (OIE Message ID: 200)**
+
+eCW sent SIU^S14 when the appointment for patient Adt P20 was rescheduled/modified.
+
+```
+[CH-K][MSH] Type: SIU^S14 | From: ECW/ | To: OPENEMR/
+[CH-K][POST] SIU^S14 | DestStatus: SENT | ACK: AA
+```
+
+OIE Dashboard: Message ID 200 | Status: **Success ✅**
+
+**SIU^S22 — Appointment Cancelled (OIE Message ID: 201)**
+
+eCW sent SIU^S22 when the appointment was cancelled in eCW.
+
+```
+[CH-K][MSH] Type: SIU^S22 | From: ECW/ | To: OPENEMR/
+[CH-K][POST] SIU^S22 | DestStatus: SENT | ACK: AA
+```
+
+OIE Dashboard: Message ID 201 | Status: **Success ✅**
+
+**Production Summary**
+
+| Test | Message | OIE Msg ID | Result | Notes |
+|------|---------|------------|--------|-------|
+| New appointment | SIU^S12 | 199 | **ACK AA — Pass ✅** | Appointment created in OpenEMR |
+| Modify appointment | SIU^S14 | 200 | **ACK AA — Pass ✅** | Appointment updated in OpenEMR |
+| Cancel appointment | SIU^S22 | 201 | **ACK AA — Pass ✅** | Appointment cancelled in OpenEMR |
 
 ### Verification Queries
 
@@ -630,6 +782,19 @@ ORDER BY pc_eid DESC;
 
 -- Verify provider matching by NPI
 SELECT id, fname, lname, npi FROM users WHERE npi = '1234567890';
+
+-- Check latest appointments including provider, status, billing facility
+SELECT pc_eid, pc_pid, pc_aid, pc_apptstatus, pc_facility, pc_billing_location,
+       pc_eventDate, pc_startTime, pc_hometext
+FROM openemr_postcalendar_events
+ORDER BY pc_eid DESC LIMIT 10;
+
+-- Verify billing facility is flagged
+SELECT id, name, billing_location FROM facility WHERE billing_location = 1;
+
+-- Verify eCW status codes are seeded
+SELECT option_id, title, activity FROM list_options
+WHERE list_id = 'apptstat' AND option_id IN ('PEN','ARR','COM','CNL','NS');
 
 -- Check audit log for SIU events
 SELECT date, event, comments FROM log
@@ -658,8 +823,12 @@ docker logs oie 2>&1 | grep "\[CH-K\]" | tail -30
 |------|----------------|
 | S12 with matching patient | Appointment created, AA returned |
 | S12 with non-matching patient | No appointment, AE returned |
-| S12 with matching provider NPI | Appointment assigned to provider |
-| S12 with non-matching provider NPI | Appointment created, `pc_aid = 0` (unassigned) |
+| S12 with matching provider NPI | Appointment assigned to provider (`pc_aid` set) |
+| S12 with empty NPI but matching name | Appointment assigned via name fallback (`pc_aid` set) |
+| S12 with non-matching provider NPI and name | Appointment created, `pc_aid = 0` (unassigned) |
+| S12 with status `PEN` | `pc_apptstatus = 'PEN'` (stored as-is from list_options) |
+| S12 with any eCW status | Status visible in appointment form dropdown |
+| S12 billing facility | `pc_billing_location` populated (not 0) |
 | S13 with matching eCW appt ID | Existing appointment updated |
 | S13 with no matching appointment | New appointment created (fallback) |
 | S15 with matching eCW appt ID | Appointment status set to `x` |
@@ -747,8 +916,9 @@ docker logs oie 2>&1 | grep "\[CH-K\]" | tail -30
 | `pc_startTime` | time | SCH-11 | Start time |
 | `pc_endTime` | time | SCH-11 | End time |
 | `pc_duration` | int | SCH-11 | Duration in seconds |
-| `pc_apptstatus` | varchar(1) | SCH-25 | Status (`-` pending, `x` cancelled, etc.) |
-| `pc_facility` | int | — | Facility ID (auto-selected, primary billing) |
+| `pc_apptstatus` | varchar | SCH-25 | Status — direct option_id from `list_options` (PEN, ARR, COM, CNL, NS) or symbol fallback |
+| `pc_facility` | int | AIL-3 | Facility ID (matched by facility name) |
+| `pc_billing_location` | int | Auto-detected | Billing facility ID — `facility WHERE billing_location = 1`; falls back to `pc_facility` |
 | `pc_informant` | int | — | Always 1 |
 | `pc_eventstatus` | int | — | Always 1 |
 | `pc_sharing` | int | — | Always 1 |

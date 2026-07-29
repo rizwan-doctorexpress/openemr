@@ -1,8 +1,8 @@
 # eCW DFT Outbound — Full Implementation & Testing Guide
 
-> **Last updated:** June 17, 2026
+> **Last updated:** July 24, 2026
 >
-> **Status:** Tested end-to-end on Dev environment — working
+> **Status:** Tested end-to-end on Production environment — working ✅
 
 ---
 
@@ -18,18 +18,63 @@ This is the **inbound direction** (eCW → OpenEMR). The outbound direction (Ope
 
 ---
 
-## 2. User Journey — End-to-End Flow
+## 2. How to Trigger a DFT Message in eCW (UI Steps)
 
-### Step 1: Charge is posted in eCW
+> **Confirmed by eCW team (Sophia Bonner, July 22, 2026):**
+> The DFT^P03 trigger is **locking the progress note**. The progress note must be tied to an appointment on the resource schedule.
 
-1. Provider or billing staff opens a patient encounter in eCW
-2. Charges are entered or auto-posted (e.g., 99213 Office Visit, 36415 Venipuncture)
-3. eCW's outbound interface packages the charges as a **DFT^P03** HL7 message
+### Step-by-Step: Trigger DFT from eCW UI
+
+**Step 1 — Go to Schedule**
+- Open eCW → click **Schedule** in the main menu
+
+**Step 2 — Create or find an appointment**
+- Find an existing appointment for the patient, or right-click a time slot → **New Appointment**
+- Fill in: Patient, Provider, Visit Type, Facility → click **OK**
+
+**Step 3 — Change Visit Status to ARR**
+- Open the appointment → change **Visit Status** from `PEN (Pending)` → `ARR (Arrived)`
+- Click **Refresh/Save** — this enables the Progress Note
+
+**Step 4 — Open the Progress Note**
+- Right-click the appointment on the schedule → **Start Visit** or **Open Note**
+- The Progress Note window opens
+
+**Step 5 — Add billing codes in Superbill**
+- Inside the Progress Note → click **Superbill** tab at the top
+- Click **Add ICD** → search and select a diagnosis (e.g., `Z00.00`)
+- Click **Add CPT** → search and select a procedure (e.g., `99213`)
+- Save/Done inside Superbill → return to Progress Note
+
+**Step 6 — Lock the Progress Note**
+- Bottom of the Progress Note screen → click **Lock** (or **Sign & Lock**)
+- This is the exact action that fires **DFT^P03** to OIE
+
+**Step 7 — Verify in eCW OUTBOUND DFT dashboard**
+- Billing → **OUTBOUND DFT** → confirm new entry with **Status = Success**
+
+**Step 8 — Retransmit without new appointment (optional)**
+- Billing → **Retransmission Utility** → select interface **Open EMR DFTBI**
+- Find the DFT entry → click **Retransmit**
+- Useful for re-testing without creating a new appointment
+
+> **Important:** The patient's eCW Account Number (visible in patient demographics) maps to `pubpid` in OpenEMR. The patient must exist in OpenEMR with a matching `pubpid` for the DFT to be processed successfully.
+
+---
+
+## 3. User Journey — End-to-End Flow
+
+### Step 1: Progress note locked in eCW
+
+1. Provider completes a visit and locks the progress note in eCW
+2. eCW packages the billing charges from the Superbill as a **DFT^P03** HL7 message
+3. The **Open EMR DFTBI** outbound interface transmits the message
 
 ### Step 2: eCW transmits DFT^P03
 
 4. eCW sends the message via **MLLP TCP** to OIE on port **10010**
 5. Each FT1 segment carries one charge line: procedure code, fee, units, modifier, diagnosis
+6. eCW OUTBOUND DFT dashboard shows **Status = Success** when transmitted
 
 ### Step 3: OIE receives and forwards
 
@@ -229,7 +274,7 @@ The postprocessor builds a custom HL7 ACK to return to the sender:
 ### Channel XML Location
 
 ```
-/Users/apple/Desktop/Archive 4/healthcare_setup/oie/channels/CH-J_MLLP_DFT_Inbound_eCW_Receiver.xml
+/Users/apple/Desktop/Archive 4/healthcare_setup/oie/channels/CH-J_MLLP_DFT_Outbound_eCW_Receiver.xml
 ```
 
 ---
@@ -350,7 +395,9 @@ Ports 10009 and 10010 are mapped in the OIE service in `docker-compose.yml`:
 | Server | Host | Role |
 |--------|------|------|
 | Dev OIE | `localhost:10010` | Mirth Connect OIE (CH-J listener) |
-| Dev OpenEMR | `host.docker.internal:6661` | MLLP Listener (from OIE container) |
+| Dev OpenEMR | `host.docker.internal:6661` | MLLP Listener (from OIE container, local dev) |
+| Production OIE | `195.26.240.104:8443` | OIE admin / CH-J deployed here |
+| Production OpenEMR | `dev-openemr.doctorsexpress.ky:6661` | Production MLLP listener (CH-J destination) |
 
 ---
 
@@ -422,7 +469,58 @@ The patient must exist in OpenEMR for matching to succeed. Use an existing patie
 
 ---
 
-## 9. Test Results (Dev Environment)
+## 9. Test Results
+
+### Test 3: Production End-to-End — Live eCW → OIE → OpenEMR (July 24, 2026) ✅
+
+Full pipeline tested using live eCW system at `dev-openemr.doctorsexpress.ky`.
+
+**Test Patient:**
+
+| Field | Value |
+|-------|-------|
+| Name | TESTECW, TESTECW2 |
+| eCW Account No. (pubpid) | `56116` |
+| DOB | 01/01/2001 |
+| Sex | Male |
+
+**Trigger:** Locked progress note in eCW for appointment on 07/24/2026
+(Provider: Philip Buys | Facility: Cayman Brain & Spine | CPT: 10006 | ICD: Z00.00)
+
+**eCW OUTBOUND DFT Dashboard:** Status = **Success** ✅
+
+**Raw DFT^P03 Message sent by eCW:**
+```
+MSH|^~\&|ECW|ECW|ECW|ECW|20260724061000||DFT^P03|6|P|2.4
+EVN|DFT^P03|20260724061000
+PID|1|56116|786786|56116|TESTECW^TESTECW2^||20010101|M|||NEW BAKER Street^^Newyork^AE^12345|0|5646456566|^1234678956||||233333333|
+PV1|1|O|19^Cayman Brain & Spine|||1234567893^Buys^Philip^W|||||||||||257394|1||||
+GT1|1|56116|Testecw^Testecw2^||NEW BAKER Street^^Newyork^AE^12345|5646456566||20010101|M|1|233333333|
+FT1|1||320079|20260724|20260724|CG|10006|||1.00|||||19^Cayman Brain & Spine||~~~|1234567893^Buys^Philip^W|||||10006|--
+DG1|1|Z00.00^Adult general medical examination^I10|||
+```
+
+**OIE CH-J Logs:**
+```
+[CH-J][DFT] INBOUND DFT FROM eCW
+[CH-J][MSH] Type: DFT^P03 | CtrlID: 6 | From: ECW/ECW | To: ECW/ECW
+[CH-J][EVN] Code: DFT^P03 | Time: 20260724061000
+[CH-J][PID] Name: TESTECW^TESTECW2^ | PID-2(pubpid): 56116 | PID-3(extID): 786786 | DOB: 20010101 | Sex: M
+[CH-J][PV1] Class: O | Provider: 1234567893^Buys^Philip^W | Encounter: 257394
+[CH-J][FT1] #1 | Date: 20260724 | Code: 10006 | Amount: $1.00 | Units: 1
+[CH-J][DFT] Total FT1 lines: 1 | Total charges: $1.00
+[CH-J] Forwarding to OpenEMR MLLP listener (dev-openemr.doctorsexpress.ky:6661)
+[CH-J][POST] DFT^P03 | CtrlID: 6 | FT1s: 1 | DestStatus: SENT | ACK: AA
+```
+
+**OpenEMR Result:**
+- ACK AA returned ✅
+- Encounter **auto-created** (reason: `HL7 DFT Charge`) ✅
+- CPT **10006** visible in OpenEMR **Fee Sheet** ✅
+
+**Outcome:** Complete end-to-end success. Live eCW → OIE CH-J → OpenEMR MLLP → billing table → Fee Sheet.
+
+---
 
 ### Test 1: Via OIE CH-J (June 17, 2026 — 15:12 UTC)
 

@@ -1,8 +1,8 @@
 # eCW ADT outbound Integration (eCW -> OIE -> OpenEMR)
 
-> **Last updated:** July 16, 2026
+> **Last updated:** July 28, 2026
 >
-> **Status:** Tested end-to-end on Live Dev Server (dev-openemr.doctorsexpress.ky) with real eCW — working
+> **Status:** Tested end-to-end on Live Dev Server (dev-openemr.doctorsexpress.ky) with real eCW — working ✅ (re-validated July 28, 2026 — ADT^A04 and ADT^A08 both confirmed)
 
 ## Overview
 
@@ -638,6 +638,56 @@ eCW sent an ADT^A08 to update demographics for an existing patient.
 |------|---------|--------|-------|
 | New patient from real eCW | ADT^A04 | **ACK AA — Pass** | Patient created in OpenEMR |
 | Update patient from real eCW | ADT^A08 | **ACK AA — Pass** | Demographics updated |
+
+---
+
+## Test Results (Live Dev Server — July 28, 2026 Re-validation)
+
+Full end-to-end re-test performed after eCW team resolved connectivity issues reported July 22. All ADT message types confirmed working with real eCW at production infrastructure.
+
+**Infrastructure**:
+- OIE: `195.26.240.104:8443` (CH-H on port 10006)
+- OpenEMR: `dev-openemr.doctorsexpress.ky` (MLLP listener port 6661)
+- Test patient: Adt, Test P20 | eCW Account No. 56138
+
+### Test 1: ADT^A04 (New Patient Registration) — Real eCW
+
+eCW triggered an ADT^A04 when patient Adt P20 (Acc No. 56138) was registered.
+
+**OIE CH-H Log**:
+```
+[CH-H][ADT] INBOUND ADT FROM eCW
+[CH-H][MSH] Type: ADT^A04 | From: ECW/ | To: OPENEMR/
+[CH-H][ADT] Action: REGISTER (New Patient)
+[CH-H][PID] Name: Adt^Test P20 | PID-2(pubpid): 56138 | DOB: <dob> | Sex: <sex>
+[CH-H] Forwarding to OpenEMR MLLP listener (dev-openemr.doctorsexpress.ky:6661)
+[CH-H][POST] ADT^A04 | DestStatus: SENT | ACK: AA
+```
+
+**Result**: ACK AA returned to eCW. Patient created in OpenEMR with demographics from PID segment. ✅
+
+### Test 2: ADT^A08 (Demographics Update) — Real eCW
+
+eCW triggered an ADT^A08 when patient Adt P20 demographics were updated in eCW.
+
+**OIE CH-H Log**:
+```
+[CH-H][ADT] INBOUND ADT FROM eCW
+[CH-H][MSH] Type: ADT^A08 | From: ECW/ | To: OPENEMR/
+[CH-H][ADT] Action: UPDATE (Demographics)
+[CH-H][PID] Name: Adt^Test P20 | PID-2(pubpid): 56138
+[CH-H] Forwarding to OpenEMR MLLP listener (dev-openemr.doctorsexpress.ky:6661)
+[CH-H][POST] ADT^A08 | DestStatus: SENT | ACK: AA
+```
+
+**Result**: ACK AA returned to eCW. Patient demographics updated in OpenEMR. ✅
+
+### Summary
+
+| Test | Message | Result | Notes |
+|------|---------|--------|-------|
+| New patient registration | ADT^A04 | **ACK AA — Pass ✅** | Patient Adt P20 (pubpid 56138) created in OpenEMR |
+| Demographics update | ADT^A08 | **ACK AA — Pass ✅** | Demographics updated for existing patient |
 
 ---
 
