@@ -332,3 +332,20 @@ VALUES ('apptstat', 'CNL', 'Cancelled', 130, 0, 0, 1);
 INSERT INTO `list_options` (`list_id`, `option_id`, `title`, `seq`, `is_default`, `option_value`, `activity`)
 VALUES ('apptstat', 'NS', 'No Show', 140, 0, 0, 1);
 #EndIf
+
+-- ============================================================
+-- Fix: Add PV1-19 (Visit Number) to SIU HL7 message templates
+-- ============================================================
+-- eCW requires a non-blank Visit Number in PV1-19 to process
+-- inbound SIU messages. Updates any active default SIU template
+-- that has PV1|1|O without PV1-19.
+-- Safe to run multiple times — no match after first run.
+UPDATE `hl7_message_templates`
+SET `template_body` = REPLACE(
+    `template_body`,
+    CONCAT('PV1|1|O', CHAR(13)),
+    CONCAT('PV1|1|O|||||||||||||||||{appointment.eid}', CHAR(13))
+)
+WHERE `message_type` LIKE 'SIU^%'
+  AND `active` = 1
+  AND `template_body` LIKE CONCAT('%PV1|1|O', CHAR(13), '%');
