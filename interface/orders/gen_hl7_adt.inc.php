@@ -107,14 +107,17 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         $d0;
 
     // ---- PID - Patient Identification ----
-    // eCW field mapping:
-    //   PID-2 = eCW Account Number (pubpid if known, otherwise our pid)
-    //   PID-3 = External/Vendor MRN (our internal pid)
+    // eCW spec (Appendix 3):
+    //   PID-2 = eCW Account Number (pubpid, or our pid before eCW syncs back)
+    //   PID-3 = External/Vendor MRN — empty on A04 (new patient), OpenEMR pid on A08/A11
+    //   PID-4 = Alternate Patient ID = eCW Account Number (same as PID-2, per spec samples)
+    $pid2 = $pdrow['pubpid'] ?: $pdrow['pid'];
+    $pid3 = ($event_type === 'A04') ? '' : $pdrow['pid'];
     $out .= "PID" .
         $d1 . "1" .                                // PID-1: Set ID
-        $d1 . ($pdrow['pubpid'] ?: $pdrow['pid']) .   // PID-2: eCW Account Number / Patient MRN
-        $d1 . $pdrow['pid'] .                      // PID-3: External MRN (OpenEMR pid) — Required by eCW for all ADT types
-        $d1 .                                      // PID-4: Alternate Patient ID
+        $d1 . $pid2 .                              // PID-2: eCW Account Number
+        $d1 . $pid3 .                              // PID-3: External MRN — empty for A04, pid for A08/A11
+        $d1 . $pid2 .                              // PID-4: Alternate Patient ID (= PID-2, per eCW spec samples)
         $d1 . hl7Text($pdrow['lname']) .
             $d2 . hl7Text($pdrow['fname']) .
             $d2 . hl7Text($pdrow['mname'] ?? '') . // PID-5: Last^First^MI (always 3 components)

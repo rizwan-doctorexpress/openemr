@@ -443,11 +443,18 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
         ? hl7Provider($pdrow, 'ref')
         : '';
 
+    // PID-2 / PID-4: eCW account number (pubpid, or pid before eCW syncs back)
+    $pid2 = $pdrow['pubpid'] ?: $pdrow['pid'];
+    // PID-3: empty for A04 (new patient — no ext MRN yet), OpenEMR pid for A08/A11
+    $pid3 = ($event_type === 'A04') ? '' : $pdrow['pid'];
+
     return array(
         // Patient
-        // PID-3 (EXT MRN): OpenEMR pid — Required by eCW for all ADT types (A04, A08, A11).
-        '{patient.pid}'        => $pdrow['pid'],
-        '{patient.pubpid}'     => $pdrow['pubpid'] ?? $pdrow['pid'],
+        // PID-3 (EXT MRN): empty on A04, OpenEMR pid on A08/A11 (per eCW spec Appendix 3)
+        '{patient.pid}'        => $pid3,
+        '{patient.pubpid}'     => $pid2,
+        // PID-4 (Alternate ID): same as PID-2 per eCW spec samples
+        '{patient.alt_id}'     => $pid2,
         '{patient.fname}'      => hl7Text($pdrow['fname'] ?? ''),
         '{patient.lname}'      => hl7Text($pdrow['lname'] ?? ''),
         '{patient.mname}'      => hl7Text($pdrow['mname'] ?? ''),
