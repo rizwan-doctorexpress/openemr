@@ -551,6 +551,25 @@ function build_siu_placeholders($row, $pprow, $event_type, $today)
     $rawStatus = $row['pc_apptstatus'] ?? '-';
     $ecwStatus = $siuStatusMap[$rawStatus] ?? 'PEN';
 
+    // For S15 (cancel), force status to CANC regardless of pre-deletion status
+    if ($event_type === 'S15') {
+        $ecwStatus = 'CANC';
+    }
+
+    // Extract eCW appointment ID from hometext "[eCW:12345] ..." for SCH-2 (Filler ID).
+    // eCW needs its own appointment ID to identify which appointment to cancel/modify.
+    $ecw_filler_id = $pc_eid; // fallback to our eid
+    $hometext = $row['pc_hometext'] ?? '';
+    if (preg_match('/\[eCW:(\d+)\]/', $hometext, $m)) {
+        $ecw_filler_id = $m[1];
+    }
+
+    // Clean reason: strip [eCW:...] prefix and \F\ metadata for outbound messages
+    $clean_reason = $hometext;
+    $clean_reason = preg_replace('/\[eCW:\d+\]\s*/', '', $clean_reason);
+    $clean_reason = preg_replace('/\s*\\\\F\\\\.*$/', '', $clean_reason);
+    $clean_reason = trim($clean_reason);
+
     return array(
         // Patient
         // PID-3: empty per eCW SIU Inbound spec samples (PID-2=eCW account, PID-3=empty, PID-4=account)
@@ -579,7 +598,8 @@ function build_siu_placeholders($row, $pprow, $event_type, $today)
 
         // Appointment
         '{appointment.eid}'            => $pc_eid,
-        '{appointment.reason}'         => hl7Text($row['pc_hometext'] ?? ''),
+        '{appointment.filler_id}'      => $ecw_filler_id,
+        '{appointment.reason}'         => hl7Text($clean_reason),
         '{appointment.category_id}'    => $row['pc_catid'] ?? '',
         '{appointment.category_name}'  => hl7Text($row['category_name'] ?? $row['pc_title'] ?? ''),
         '{appointment.duration}'       => $duration_minutes,

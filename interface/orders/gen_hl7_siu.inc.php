@@ -131,6 +131,23 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
     $rawStatus = $row['pc_apptstatus'] ?? '-';
     $ecwStatus = $siuStatusMap[$rawStatus] ?? 'PEN';
 
+    // For S15 (cancel), force status to CANC regardless of pre-deletion status
+    if ($event_type === 'S15') {
+        $ecwStatus = 'CANC';
+    }
+
+    // Extract eCW appointment ID from hometext "[eCW:12345] ..." for SCH-2 (Filler ID)
+    $ecw_filler_id = '';
+    $hometext_raw = $row['pc_hometext'] ?? '';
+    if (preg_match('/\[eCW:(\d+)\]/', $hometext_raw, $m)) {
+        $ecw_filler_id = $m[1];
+    }
+
+    // Clean reason: strip [eCW:...] prefix and \F\ metadata
+    $clean_reason = preg_replace('/\[eCW:\d+\]\s*/', '', $hometext_raw);
+    $clean_reason = preg_replace('/\s*\\\\F\\\\.*$/', '', $clean_reason);
+    $clean_reason = trim($clean_reason);
+
     // ---- MSH - Message Header ----
     $out .= "MSH" .
         $d1 . "$d2~\\&" .                         // MSH-2: Encoding Characters
@@ -149,12 +166,12 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
     // ---- SCH - Scheduling Activity Information ----
     $out .= "SCH" .
         $d1 . $pc_eid .                            // SCH-1: Placer Appointment ID
-        $d1 .                                      // SCH-2: Filler Appointment ID
+        $d1 . ($ecw_filler_id ?: $pc_eid) .        // SCH-2: Filler Appointment ID (eCW ID if available)
         $d1 .                                      // SCH-3: Occurrence Number
         $d1 .                                      // SCH-4: Placer Group Number
         $d1 .                                      // SCH-5: Schedule ID
         $d1 .                                      // SCH-6: Event Reason
-        $d1 . hl7Text($row['pc_hometext'] ?? '') . // SCH-7: Appointment Reason
+        $d1 . hl7Text($clean_reason) .             // SCH-7: Appointment Reason (cleaned)
         $d1 . hl7Text($row['category_name'] ?? $row['pc_title'] ?? '') . // SCH-8: Appointment Type (name as code — eCW rejects numeric catid)
         $d1 . $duration_minutes . $d2 . 'min' .    // SCH-9: Appointment Duration
         $d1 . 'min' .                              // SCH-10: Duration Units

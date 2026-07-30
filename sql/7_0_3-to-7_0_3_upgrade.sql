@@ -362,7 +362,8 @@ WHERE `message_type` LIKE 'SIU^%'
 -- Replaces all active default SIU^* templates with the corrected body.
 -- Safe to run multiple times (idempotent via full body replace).
 
-SET @siu_body = CONCAT(
+-- S12 template: SCH-2 = eid (no eCW filler ID yet for new appointments)
+SET @siu_s12_body = CONCAT(
   'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||SIU^{event.type}|{sys.msgid}|{pp.DorP}|2.3', CHAR(13),
   'SCH|{appointment.eid}|{appointment.eid}|||||{appointment.reason}|{appointment.category_name}|||^^^{appointment.start_datetime}^{appointment.end_datetime}||||||||||||||{appointment.status}', CHAR(13),
   'PID|1|{patient.pubpid}||{patient.pubpid}|{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}', CHAR(13),
@@ -372,19 +373,37 @@ SET @siu_body = CONCAT(
   'AIP|1||{provider.npi}^{provider.lname}^{provider.fname}|||{appointment.start_datetime}'
 );
 
+-- S14/S15 template: SCH-2 = filler_id (eCW appointment ID so eCW can find the appointment)
+SET @siu_filler_body = CONCAT(
+  'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||SIU^{event.type}|{sys.msgid}|{pp.DorP}|2.3', CHAR(13),
+  'SCH|{appointment.eid}|{appointment.filler_id}|||||{appointment.reason}|{appointment.category_name}|||^^^{appointment.start_datetime}^{appointment.end_datetime}||||||||||||||{appointment.status}', CHAR(13),
+  'PID|1|{patient.pubpid}||{patient.pubpid}|{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}', CHAR(13),
+  'PV1|1||{facility.code}^{facility.name}||||{provider.npi}^{provider.lname}^{provider.fname}||||||||||||{appointment.eid}', CHAR(13),
+  'AIG|1||{provider.npi}^{provider.lname}^{provider.fname}|||||{appointment.start_datetime}|||{appointment.duration}|m', CHAR(13),
+  'AIL|1||{facility.code}^{facility.name}', CHAR(13),
+  'AIP|1||{provider.npi}^{provider.lname}^{provider.fname}|||{appointment.start_datetime}'
+);
+
 UPDATE `hl7_message_templates`
-SET `template_body` = @siu_body
+SET `template_body` = @siu_s12_body
 WHERE `message_type` = 'SIU^S12'
   AND `is_default` = 1
   AND `active` = 1;
 
--- Seed S14 (modify) and S15 (cancel) templates if they don't exist
+-- Update S14 and S15 templates to use filler_id in SCH-2
+UPDATE `hl7_message_templates`
+SET `template_body` = @siu_filler_body
+WHERE `message_type` IN ('SIU^S14', 'SIU^S15')
+  AND `is_default` = 1
+  AND `active` = 1;
+
+-- Seed S14 (modify) if it doesn't exist
 INSERT INTO `hl7_message_templates`
   (`template_name`, `message_type`, `template_body`, `description`, `is_default`, `active`)
 SELECT
   'Default SIU^S14 (eCW-compatible)',
   'SIU^S14',
-  @siu_body,
+  @siu_filler_body,
   'Default template for SIU^S14 appointment modification push',
   1, 1
 FROM DUAL
@@ -392,12 +411,13 @@ WHERE NOT EXISTS (
   SELECT 1 FROM `hl7_message_templates` WHERE `message_type` = 'SIU^S14' AND `is_default` = 1
 );
 
+-- Seed S15 (cancel) if it doesn't exist
 INSERT INTO `hl7_message_templates`
   (`template_name`, `message_type`, `template_body`, `description`, `is_default`, `active`)
 SELECT
   'Default SIU^S15 (eCW-compatible)',
   'SIU^S15',
-  @siu_body,
+  @siu_filler_body,
   'Default template for SIU^S15 appointment cancellation push',
   1, 1
 FROM DUAL
