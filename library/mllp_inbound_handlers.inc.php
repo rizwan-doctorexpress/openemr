@@ -525,10 +525,10 @@ function receive_hl7_siu($hl7)
         if ($sch) {
             $ecw_appt_id = $sch[1] ?? '';
             // eCW puts appointment type text at SCH-8 (not SCH-7 = Appointment Reason).
-            // Extract first component only (before ^), then strip eCW's display-ordering
-            // prefixes: ** (top priority), * (high), . (mid), _ (low).
+            // Extract first component only (before ^). Prefixes (**, *, ., _) are part
+            // of the actual visit type code and must be preserved for category matching.
             $appt_type_raw = explode($d2, $sch[8] ?? '')[0];
-            $reason        = trim(preg_replace('/^[*._]+/', '', mllp_hl7_decode($appt_type_raw)));
+            $reason        = trim(mllp_hl7_decode($appt_type_raw));
 
             // SCH-11: Timing — eCW sends compact startDT^endDT (YYYYMMDDHHMMSS^YYYYMMDDHHMMSS)
             // Original code read SCH[11] correctly but parsed wrong format (standard HL7 TQ
