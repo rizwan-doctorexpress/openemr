@@ -25,50 +25,50 @@
 
 -- ============================================================
 -- PART 1: Appointment Categories
--- Names match exactly what eCW sends in SCH-8 after stripping
--- its display-order prefixes (**, *, ., _).
+-- Names match exactly what eCW uses as visit type codes, including
+-- the display-order prefixes (**, *, ., _) which ARE part of the code.
 -- Colors approximate eCW's calendar colour squares.
 -- Duration default: 900 seconds (15 min).
 -- ============================================================
 
-#IfNotRow openemr_postcalendar_categories pc_catname New Chld
+#IfNotRow openemr_postcalendar_categories pc_catname **New Chld
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('New Chld', 'New Urgent Care (Child)', '#FF69B4', 0, 1, 900);
+VALUES ('**New Chld', 'New Urgent Care (Child)', '#FF69B4', 0, 1, 900);
 #EndIf
 
-#IfNotRow openemr_postcalendar_categories pc_catname New Pt
+#IfNotRow openemr_postcalendar_categories pc_catname **New Pt
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('New Pt', 'New Urgent Care (Adult)', '#003399', 0, 1, 900);
+VALUES ('**New Pt', 'New Urgent Care (Adult)', '#003399', 0, 1, 900);
 #EndIf
 
-#IfNotRow openemr_postcalendar_categories pc_catname Est Child
+#IfNotRow openemr_postcalendar_categories pc_catname *Est Child
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('Est Child', 'Established Urgent Care (Child)', '#FF6EC7', 0, 1, 900);
+VALUES ('*Est Child', 'Established Urgent Care (Child)', '#FF6EC7', 0, 1, 900);
 #EndIf
 
-#IfNotRow openemr_postcalendar_categories pc_catname Lab Visit
+#IfNotRow openemr_postcalendar_categories pc_catname *Lab Visit
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('Lab Visit', 'Lab work', '#8B0000', 0, 1, 900);
+VALUES ('*Lab Visit', 'Lab work', '#8B0000', 0, 1, 900);
 #EndIf
 
-#IfNotRow openemr_postcalendar_categories pc_catname Medicals
+#IfNotRow openemr_postcalendar_categories pc_catname *Medicals
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('Medicals', 'Medicals', '#ADD8E6', 0, 1, 900);
+VALUES ('*Medicals', 'Medicals', '#ADD8E6', 0, 1, 900);
 #EndIf
 
-#IfNotRow openemr_postcalendar_categories pc_catname Pharmacy
+#IfNotRow openemr_postcalendar_categories pc_catname *Pharmacy
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('Pharmacy', 'Pharmacy', '#2E7D32', 0, 1, 900);
+VALUES ('*Pharmacy', 'Pharmacy', '#2E7D32', 0, 1, 900);
 #EndIf
 
-#IfNotRow openemr_postcalendar_categories pc_catname Walk In
+#IfNotRow openemr_postcalendar_categories pc_catname *Walk In
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('Walk In', 'Kiosk Walk In', '#003399', 0, 1, 900);
+VALUES ('*Walk In', 'Kiosk Walk In', '#003399', 0, 1, 900);
 #EndIf
 
-#IfNotRow openemr_postcalendar_categories pc_catname X-ray
+#IfNotRow openemr_postcalendar_categories pc_catname *X-ray
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('X-ray', 'X-ray only', '#B2EBF2', 0, 1, 900);
+VALUES ('*X-ray', 'X-ray only', '#B2EBF2', 0, 1, 900);
 #EndIf
 
 #IfNotRow openemr_postcalendar_categories pc_catname Flu Vax
@@ -76,19 +76,19 @@ INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_c
 VALUES ('Flu Vax', 'Flu Vaccine', '#FF8C00', 0, 1, 900);
 #EndIf
 
-#IfNotRow openemr_postcalendar_categories pc_catname MC NEW
+#IfNotRow openemr_postcalendar_categories pc_catname .MC NEW
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('MC NEW', 'New MC Visit', '#FFD1DC', 0, 1, 900);
+VALUES ('.MC NEW', 'New MC Visit', '#FFD1DC', 0, 1, 900);
 #EndIf
 
-#IfNotRow openemr_postcalendar_categories pc_catname Procedure
+#IfNotRow openemr_postcalendar_categories pc_catname .Procedure
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('Procedure', 'Planned procedure', '#8B0000', 0, 1, 900);
+VALUES ('.Procedure', 'Planned procedure', '#8B0000', 0, 1, 900);
 #EndIf
 
-#IfNotRow openemr_postcalendar_categories pc_catname MC review
+#IfNotRow openemr_postcalendar_categories pc_catname _MC review
 INSERT INTO `openemr_postcalendar_categories` (`pc_catname`, `pc_catdesc`, `pc_catcolor`, `pc_cattype`, `pc_active`, `pc_duration`)
-VALUES ('MC review', 'MC Follow-up', '#F5F5F5', 0, 1, 900);
+VALUES ('_MC review', 'MC Follow-up', '#F5F5F5', 0, 1, 900);
 #EndIf
 
 #IfNotRow openemr_postcalendar_categories pc_catname EST Adult
@@ -475,3 +475,56 @@ FROM DUAL
 WHERE NOT EXISTS (
   SELECT 1 FROM `hl7_message_templates` WHERE `message_type` = 'ADT^A11' AND `is_default` = 1
 );
+
+-- ============================================================
+-- PART 6: Fix eCW visit type category names
+-- ============================================================
+-- eCW's visit type prefixes (**, *, ., _) are part of the actual
+-- visit type code sent in SCH-8. Without these prefixes, eCW rejects
+-- with "Visit Type is blank". This renames categories that were
+-- previously inserted without prefixes.
+-- Safe to run multiple times — WHERE clause prevents double-prefixing.
+
+#IfRow openemr_postcalendar_categories pc_catname New Chld
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '**New Chld' WHERE `pc_catname` = 'New Chld';
+#EndIf
+
+#IfRow openemr_postcalendar_categories pc_catname New Pt
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '**New Pt' WHERE `pc_catname` = 'New Pt';
+#EndIf
+
+#IfRow openemr_postcalendar_categories pc_catname Est Child
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '*Est Child' WHERE `pc_catname` = 'Est Child';
+#EndIf
+
+#IfRow openemr_postcalendar_categories pc_catname Lab Visit
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '*Lab Visit' WHERE `pc_catname` = 'Lab Visit';
+#EndIf
+
+#IfRow openemr_postcalendar_categories pc_catname Medicals
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '*Medicals' WHERE `pc_catname` = 'Medicals';
+#EndIf
+
+#IfRow openemr_postcalendar_categories pc_catname Pharmacy
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '*Pharmacy' WHERE `pc_catname` = 'Pharmacy';
+#EndIf
+
+#IfRow openemr_postcalendar_categories pc_catname Walk In
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '*Walk In' WHERE `pc_catname` = 'Walk In';
+#EndIf
+
+#IfRow openemr_postcalendar_categories pc_catname X-ray
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '*X-ray' WHERE `pc_catname` = 'X-ray';
+#EndIf
+
+#IfRow openemr_postcalendar_categories pc_catname MC NEW
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '.MC NEW' WHERE `pc_catname` = 'MC NEW';
+#EndIf
+
+#IfRow openemr_postcalendar_categories pc_catname Procedure
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '.Procedure' WHERE `pc_catname` = 'Procedure';
+#EndIf
+
+#IfRow openemr_postcalendar_categories pc_catname MC review
+UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '_MC review' WHERE `pc_catname` = 'MC review';
+#EndIf
