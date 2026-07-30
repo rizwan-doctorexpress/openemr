@@ -717,7 +717,37 @@ function receive_hl7_siu($hl7)
             // Modify — try to find and update existing appointment (S14 is eCW's alias for S13)
             return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id);
         } else {
-            // S12 — create new appointment
+            // S12 — New appointment, but check for duplicates first.
+            // eCW sends a confirmation S12 back after processing our outbound S12,
+            // which would create a duplicate if we blindly insert.
+            // Match by eCW appointment ID or by patient + date + start time.
+            $dup = null;
+            if (!empty($ecw_appt_id)) {
+                $dup = sqlQuery(
+                    "SELECT pc_eid FROM openemr_postcalendar_events WHERE pc_pid = ? AND pc_hometext LIKE ? AND pc_apptstatus != 'x' ORDER BY pc_eid DESC LIMIT 1",
+                    [$patient_id, "%[eCW:$ecw_appt_id]%"]
+                );
+            }
+            if (empty($dup['pc_eid'])) {
+                // Fallback: match by patient + date + start time, but ONLY if the
+                // appointment has no eCW ID yet (i.e., it was created by OpenEMR
+                // outbound and hasn't been confirmed). This prevents false matches
+                // when the same patient has multiple appointments at the same time.
+                $dup = sqlQuery(
+                    "SELECT pc_eid FROM openemr_postcalendar_events " .
+                    "WHERE pc_pid = ? AND pc_eventDate = ? AND pc_startTime = ? " .
+                    "AND pc_apptstatus != 'x' AND pc_hometext NOT LIKE '%[eCW:%' " .
+                    "ORDER BY pc_eid DESC LIMIT 1",
+                    [$patient_id, $event_date, $start_time]
+                );
+            }
+
+            if (!empty($dup['pc_eid'])) {
+                // Existing appointment found — update with eCW data (confirmation of our outbound S12)
+                return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id);
+            }
+
+            // Genuinely new appointment from eCW
             return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id);
         }
     } finally {
