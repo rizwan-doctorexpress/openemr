@@ -815,7 +815,7 @@ function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
     // Try to find by eCW appointment ID in hometext
     if (!empty($ecw_appt_id)) {
         $existing = sqlQuery(
-            "SELECT pc_eid FROM openemr_postcalendar_events WHERE pc_pid = ? AND pc_hometext LIKE ? ORDER BY pc_eid DESC LIMIT 1",
+            "SELECT pc_eid, pc_apptstatus FROM openemr_postcalendar_events WHERE pc_pid = ? AND pc_hometext LIKE ? ORDER BY pc_eid DESC LIMIT 1",
             [$patient_id, "%[eCW:$ecw_appt_id]%"]
         );
     }
@@ -823,7 +823,7 @@ function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
     // Fallback: find by patient + date
     if (empty($existing['pc_eid'])) {
         $existing = sqlQuery(
-            "SELECT pc_eid FROM openemr_postcalendar_events WHERE pc_pid = ? AND pc_eventDate = ? AND pc_apptstatus != 'x' ORDER BY pc_eid DESC LIMIT 1",
+            "SELECT pc_eid, pc_apptstatus FROM openemr_postcalendar_events WHERE pc_pid = ? AND pc_eventDate = ? AND pc_apptstatus != 'x' ORDER BY pc_eid DESC LIMIT 1",
             [$patient_id, $event_date]
         );
     }
@@ -834,6 +834,20 @@ function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
     }
 
     $pc_eid = $existing['pc_eid'];
+
+    // If the appointment is cancelled locally, don't let eCW's confirmation
+    // S14 (which echoes the pre-cancel state with status PEN) undo the cancel.
+    if (($existing['pc_apptstatus'] ?? '') === 'x' && $status !== 'x') {
+        EventAuditLogger::instance()->newEvent(
+            "mllp_siu_receive",
+            "system",
+            "",
+            1,
+            "SIU^S14 received - Skipped update for cancelled appointment pc_eid=$pc_eid, patient=$patient_id" .
+            (!empty($ecw_appt_id) ? ", eCW ID=$ecw_appt_id" : "")
+        );
+        return '';
+    }
     $hometext = $reason;
     if (!empty($ecw_appt_id)) {
         $hometext = "[eCW:$ecw_appt_id] " . $reason;
