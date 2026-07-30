@@ -1,7 +1,7 @@
 <?php
 
 /**
- * SIU Push Listener - Handles pushing SIU^S12/S13/S15 HL7 messages.
+ * SIU Push Listener - Handles pushing SIU^S12/S14/S15 HL7 messages.
  *
  * Registers listeners for AppointmentCreatedEvent, AppointmentUpdatedEvent, and
  * AppointmentDeletedEvent. When an appointment is created, updated, or deleted,
@@ -110,7 +110,7 @@ function siu_push_on_appointment_created(AppointmentCreatedEvent $event): void
 
 /**
  * Listener callback for appointment update events.
- * Generates and sends SIU^S13 (Rescheduled Appointment) if conditions are met.
+ * Generates and sends SIU^S14 (Modified Appointment) if conditions are met.
  *
  * @param AppointmentUpdatedEvent $event The appointment update event.
  */
@@ -257,7 +257,7 @@ function siu_push_on_appointment_deleted(AppointmentDeletedEvent $event): void
             }
         }
 
-        $err = gen_hl7_siu_from_data($appointmentData, $ppid, 'S22', $hl7_out);
+        $err = gen_hl7_siu_from_data($appointmentData, $ppid, 'S15', $hl7_out);
         if (!empty($err)) {
             $logger->errorLogCaller(
                 "SIU push: HL7 generation failed - " . $err,

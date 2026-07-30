@@ -364,7 +364,7 @@ WHERE `message_type` LIKE 'SIU^%'
 
 SET @siu_body = CONCAT(
   'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||SIU^{event.type}|{sys.msgid}|{pp.DorP}|2.3', CHAR(13),
-  'SCH|{appointment.eid}||||||{appointment.reason}|{appointment.category_id}^{appointment.category_name}|{appointment.duration}^min|min|^^^{appointment.start_datetime}^{appointment.end_datetime}|{provider.npi}^{provider.lname}^{provider.fname}||||{provider.npi}^{provider.lname}^{provider.fname}|||||||||{appointment.status}', CHAR(13),
+  'SCH|{appointment.eid}|{appointment.eid}|||||{appointment.reason}|{appointment.category_name}|||^^^{appointment.start_datetime}^{appointment.end_datetime}||||||||||||||{appointment.status}', CHAR(13),
   'PID|1|{patient.pubpid}||{patient.pubpid}|{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}|||{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_home}|{patient.phone_biz}', CHAR(13),
   'PV1|1||{facility.code}^{facility.name}||||{provider.npi}^{provider.lname}^{provider.fname}||||||||||||{appointment.eid}', CHAR(13),
   'AIG|1||{provider.npi}^{provider.lname}^{provider.fname}|||||{appointment.start_datetime}|||{appointment.duration}|m', CHAR(13),
@@ -378,7 +378,7 @@ WHERE `message_type` = 'SIU^S12'
   AND `is_default` = 1
   AND `active` = 1;
 
--- Seed S14 (modify) and S22 (cancel) templates if they don't exist
+-- Seed S14 (modify) and S15 (cancel) templates if they don't exist
 INSERT INTO `hl7_message_templates`
   (`template_name`, `message_type`, `template_body`, `description`, `is_default`, `active`)
 SELECT
@@ -395,14 +395,14 @@ WHERE NOT EXISTS (
 INSERT INTO `hl7_message_templates`
   (`template_name`, `message_type`, `template_body`, `description`, `is_default`, `active`)
 SELECT
-  'Default SIU^S22 (eCW-compatible)',
-  'SIU^S22',
+  'Default SIU^S15 (eCW-compatible)',
+  'SIU^S15',
   @siu_body,
-  'Default template for SIU^S22 appointment cancellation push',
+  'Default template for SIU^S15 appointment cancellation push',
   1, 1
 FROM DUAL
 WHERE NOT EXISTS (
-  SELECT 1 FROM `hl7_message_templates` WHERE `message_type` = 'SIU^S22' AND `is_default` = 1
+  SELECT 1 FROM `hl7_message_templates` WHERE `message_type` = 'SIU^S15' AND `is_default` = 1
 );
 
 -- ============================================================

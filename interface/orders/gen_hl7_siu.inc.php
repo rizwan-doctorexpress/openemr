@@ -3,7 +3,7 @@
 /**
  * Functions to support HL7 SIU (Scheduling Information Unsolicited) message generation.
  *
- * Generates SIU^S12 (New Appointment), SIU^S13 (Rescheduled), and SIU^S15 (Cancelled)
+ * Generates SIU^S12 (New Appointment), SIU^S14 (Modified), and SIU^S15 (Cancelled)
  * messages when appointments are created, updated, or deleted in OpenEMR, enabling
  * automatic scheduling push to external systems (e.g., eCW via Mirth) via MLLP.
  *
@@ -30,7 +30,7 @@ use OpenEMR\Common\Crypto\CryptoGen;
  *
  * @param  int    $eid         Appointment event ID (pc_eid).
  * @param  int    $ppid        Procedure provider ID (SIU endpoint configuration).
- * @param  string $event_type  The SIU event code: 'S12' (New), 'S13' (Reschedule), or 'S15' (Cancel).
+ * @param  string $event_type  The SIU event code: 'S12' (New), 'S14' (Modify), or 'S15' (Cancel).
  * @param  string &$out        Container for the generated HL7 text.
  * @return string              Error text, or empty string if no errors.
  */
@@ -155,8 +155,7 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
         $d1 .                                      // SCH-5: Schedule ID
         $d1 .                                      // SCH-6: Event Reason
         $d1 . hl7Text($row['pc_hometext'] ?? '') . // SCH-7: Appointment Reason
-        $d1 . ($row['pc_catid'] ?? '') .
-            $d2 . hl7Text($row['category_name'] ?? $row['pc_title'] ?? '') . // SCH-8: Appointment Type
+        $d1 . hl7Text($row['category_name'] ?? $row['pc_title'] ?? '') . // SCH-8: Appointment Type (name as code — eCW rejects numeric catid)
         $d1 . $duration_minutes . $d2 . 'min' .    // SCH-9: Appointment Duration
         $d1 . 'min' .                              // SCH-10: Duration Units
         $d1 . $d2 . $d2 . $duration_minutes .
