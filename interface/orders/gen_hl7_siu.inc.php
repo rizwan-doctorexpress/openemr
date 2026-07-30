@@ -118,6 +118,19 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
     $end_datetime = date('YmdHis', strtotime($eventDate . ' ' . $endTime));
     $duration_minutes = intval(($row['pc_duration'] ?? 0) / 60);
 
+    // Map OpenEMR appointment status codes to eCW status codes (per eCW SIU Inbound spec Jul 2025)
+    static $siuStatusMap = [
+        '-'  => 'PEN',  // None / Default     → Pending
+        '@'  => 'ARR',  // Arrived            → Arrived
+        '#'  => 'CHK',  // Completed/CheckOut → Check Out
+        '~'  => 'N/S',  // No Show            → No Show
+        '!'  => 'CANC', // Cancelled          → Cancelled
+        '<'  => 'ARR',  // Late               → Arrived
+        '>'  => 'PEN',  // Pending payment    → Pending
+    ];
+    $rawStatus = $row['pc_apptstatus'] ?? '-';
+    $ecwStatus = $siuStatusMap[$rawStatus] ?? 'PEN';
+
     // ---- MSH - Message Header ----
     $out .= "MSH" .
         $d1 . "$d2~\\&" .                         // MSH-2: Encoding Characters
@@ -166,7 +179,7 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
         $d1 .                                      // SCH-22: Entered By Location
         $d1 .                                      // SCH-23: Parent Placer Appointment ID
         $d1 .                                      // SCH-24: Parent Filler Appointment ID
-        $d1 . hl7Text($row['pc_apptstatus'] ?? '') . // SCH-25: Filler Status Code
+        $d1 . $ecwStatus .                            // SCH-25: Filler Status Code (mapped to eCW code)
         $d0;
 
     // ---- PID - Patient Identification ----

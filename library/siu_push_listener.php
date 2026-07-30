@@ -146,12 +146,12 @@ function siu_push_on_appointment_updated(AppointmentUpdatedEvent $event): void
             $webserver_root = $GLOBALS['webserver_root'] ?? dirname(__DIR__);
         }
 
-        // Generate the SIU^S13 message
+        // Generate the SIU^S14 message (eCW uses S14 for modification, not S13)
         require_once(__DIR__ . "/../interface/orders/gen_hl7_siu.inc.php");
         require_once(__DIR__ . "/../interface/orders/gen_hl7_order.inc.php");
 
         $hl7_out = '';
-        $err = gen_hl7_siu($event->getEid(), $ppid, 'S13', $hl7_out);
+        $err = gen_hl7_siu($event->getEid(), $ppid, 'S14', $hl7_out);
         if (!empty($err)) {
             $logger->errorLogCaller(
                 "SIU push: HL7 generation failed - " . $err,
@@ -176,12 +176,12 @@ function siu_push_on_appointment_updated(AppointmentUpdatedEvent $event): void
             $_SESSION['authUser'] ?? 'system',
             $_SESSION['authProvider'] ?? '',
             1,
-            "SIU^S13 sent - Appointment EID: " . $event->getEid() .
+            "SIU^S14 sent - Appointment EID: " . $event->getEid() .
             ", Provider: $ppid"
         );
 
         $logger->debug(
-            "SIU push: successfully sent SIU^S13",
+            "SIU push: successfully sent SIU^S14",
             [
                 'eid' => $event->getEid(),
                 'ppid' => $ppid
@@ -257,7 +257,7 @@ function siu_push_on_appointment_deleted(AppointmentDeletedEvent $event): void
             }
         }
 
-        $err = gen_hl7_siu_from_data($appointmentData, $ppid, 'S15', $hl7_out);
+        $err = gen_hl7_siu_from_data($appointmentData, $ppid, 'S22', $hl7_out);
         if (!empty($err)) {
             $logger->errorLogCaller(
                 "SIU push: HL7 generation failed - " . $err,

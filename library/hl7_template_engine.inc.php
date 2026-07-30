@@ -538,6 +538,19 @@ function build_siu_placeholders($row, $pprow, $event_type, $today)
 
     $pubpid = $row['pubpid'] ?? $pid;
 
+    // Map OpenEMR appointment status codes to eCW status codes (per eCW SIU Inbound spec Jul 2025)
+    static $siuStatusMap = [
+        '-'  => 'PEN',  // None / Default     → Pending
+        '@'  => 'ARR',  // Arrived            → Arrived
+        '#'  => 'CHK',  // Completed/CheckOut → Check Out
+        '~'  => 'N/S',  // No Show            → No Show
+        '!'  => 'CANC', // Cancelled          → Cancelled
+        '<'  => 'ARR',  // Late               → Arrived
+        '>'  => 'PEN',  // Pending payment    → Pending
+    ];
+    $rawStatus = $row['pc_apptstatus'] ?? '-';
+    $ecwStatus = $siuStatusMap[$rawStatus] ?? 'PEN';
+
     return array(
         // Patient
         // PID-3: empty per eCW SIU Inbound spec samples (PID-2=eCW account, PID-3=empty, PID-4=account)
@@ -572,7 +585,7 @@ function build_siu_placeholders($row, $pprow, $event_type, $today)
         '{appointment.duration}'       => $duration_minutes,
         '{appointment.start_datetime}' => $start_datetime,
         '{appointment.end_datetime}'   => $end_datetime,
-        '{appointment.status}'         => hl7Text($row['pc_apptstatus'] ?? ''),
+        '{appointment.status}'         => $ecwStatus,
 
         // Facility
         '{facility.name}' => hl7Text($row['facility_name'] ?? ''),
