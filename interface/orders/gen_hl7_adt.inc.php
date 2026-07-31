@@ -132,7 +132,7 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         $d1 . hl7Date($pdrow['DOB']) .             // PID-7: Date of Birth (YYYYMMDD)
         $d1 . hl7Sex($pdrow['sex']) .              // PID-8: Sex (F/M/U)
         $d1 .                                      // PID-9: Patient Alias
-        $d1 . hl7Text($pdrow['race'] ?? '') .      // PID-10: Race
+        $d1 . hl7Text(hl7ListTitle('race', $pdrow['race'] ?? '')) . // PID-10: Race (display title)
         $d1 . hl7Text($pdrow['street'] ?? '') .
             $d2 . hl7Text($pdrow['street_line_2'] ?? '') .
             $d2 . hl7Text($pdrow['city'] ?? '') .
@@ -142,14 +142,14 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         $d1 . hl7PhoneDigits($pdrow['phone_home'] ?? '') .
             (!empty($pdrow['email']) ? $d2 . hl7Text($pdrow['email']) : '') . // PID-13: Phone^Email (digits only, no trailing ^ when no email)
         $d1 . hl7PhoneDigits($pdrow['phone_biz'] ?? '') . // PID-14: Phone Business (digits only per eCW)
-        $d1 . hl7Text($pdrow['language'] ?? '') .  // PID-15: Primary Language
-        $d1 . ucwords($pdrow['status'] ?? '') .    // PID-16: Marital Status (capitalized for eCW)
+        $d1 . hl7Text(hl7ListTitle('language', $pdrow['language'] ?? '')) . // PID-15: Primary Language (display title)
+        $d1 . hl7MaritalCode($pdrow['status'] ?? '') . // PID-16: Marital Status (HL7 code: M/S/D/W/A/T)
         $d1 .                                      // PID-17: Religion — eCW: "Not supported"
         $d1 .                                      // PID-18: Patient Account Number
         $d1 . hl7SSNRaw($pdrow['ss'] ?? '') .      // PID-19: SSN (digits only, no dashes)
         $d1 .                                      // PID-20: Driver's License
         $d1 .                                      // PID-21: Mother's Identifier
-        $d1 . hl7Text($pdrow['ethnicity'] ?? '') . // PID-22: Ethnicity
+        $d1 . hl7Text(hl7ListTitle('ethnicity', $pdrow['ethnicity'] ?? '')) . // PID-22: Ethnicity (display title)
         $d1 .                                      // PID-23: Birthplace
         $d1 .                                      // PID-24: Multiple Birth
         $d1 .                                      // PID-25: Birth Order
@@ -335,6 +335,60 @@ function hl7Provider($pdrow, $prefix)
     }
 
     return hl7Text($npi) . '^' . hl7Text($lname) . '^' . hl7Text($fname) . '^' . hl7Text($mname);
+}
+
+/**
+ * Map OpenEMR marital status option_id to HL7 Table 0002 single-letter code.
+ *
+ * eCW expects single-letter codes (M, S, D, W, A, T) in PID-16.
+ *
+ * @param  string $s  Marital status option_id from OpenEMR (e.g., 'married', 'single').
+ * @return string     Single-letter HL7 code, or empty if blank.
+ */
+function hl7MaritalCode($s)
+{
+    $tmp = strtolower(trim($s));
+    switch ($tmp) {
+        case 'married':
+            return 'M';
+        case 'single':
+            return 'S';
+        case 'divorced':
+            return 'D';
+        case 'widowed':
+            return 'W';
+        case 'separated':
+            return 'A';
+        case 'domestic partner':
+            return 'T';
+        case '':
+            return '';
+        default:
+            return 'U';
+    }
+}
+
+/**
+ * Look up the display title for an option_id in list_options.
+ *
+ * Used to resolve race, ethnicity, and language option_ids to their
+ * human-readable titles (e.g., 'afghanistani' → 'Afghanistani').
+ *
+ * @param  string $list_id   The list identifier (e.g., 'race', 'ethnicity', 'language').
+ * @param  string $option_id The option identifier stored in patient_data.
+ * @return string            Display title, or the original option_id if not found.
+ */
+function hl7ListTitle($list_id, $option_id)
+{
+    $option_id = trim($option_id);
+    if (empty($option_id)) {
+        return '';
+    }
+    $row = sqlQuery(
+        "SELECT title FROM list_options WHERE list_id = ? AND option_id = ? LIMIT 1",
+        array($list_id, $option_id)
+    );
+    return $row['title'] ?? $option_id;
 }
 
 /**
