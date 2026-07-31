@@ -49,6 +49,7 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         "pd.phone_home, pd.phone_biz, pd.sex, pd.street, pd.city, pd.state, pd.postal_code, " .
         "pd.race, pd.ethnicity, pd.email, pd.language, pd.status, " .
         "pd.title, pd.suffix, pd.street_line_2, pd.deceased_date, " .
+        "pd.sexual_orientation, pd.gender_identity, pd.county, " .
         "pd.guardiansname, pd.guardianrelationship, pd.guardiansex, " .
         "pd.guardianaddress, pd.guardiancity, pd.guardianstate, " .
         "pd.guardianpostalcode, pd.guardianphone, pd.guardianworkphone, " .
@@ -137,7 +138,7 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
             $d2 . hl7Text($pdrow['city'] ?? '') .
             $d2 . hl7Text($pdrow['state'] ?? '') .
             $d2 . hl7Zip($pdrow['postal_code'] ?? '') .  // PID-11: Addr1^Addr2^City^State^ZIP
-        $d1 .                                      // PID-12: County Code
+        $d1 . hl7Text($pdrow['county'] ?? '') .      // PID-12: County Code
         $d1 . hl7PhoneDigits($pdrow['phone_home'] ?? '') .
             (!empty($pdrow['email']) ? $d2 . hl7Text($pdrow['email']) : '') . // PID-13: Phone^Email (digits only, no trailing ^ when no email)
         $d1 . hl7PhoneDigits($pdrow['phone_biz'] ?? '') . // PID-14: Phone Business (digits only per eCW)
@@ -157,17 +158,30 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         $d1 .                                      // PID-28: Nationality
         $d1 . hl7Date($pdrow['deceased_date'] ?? '') . // PID-29: Patient Death Date
         $d1 . (!empty($pdrow['deceased_date']) ? 'Y' : '') . // PID-30: Death Indicator
+        str_repeat($d1, 9) .                       // PID-31 to PID-39 (empty)
+        $d1 . hl7Text(str_replace('comment_OTH', 'OTH', $pdrow['sexual_orientation'] ?? '')) . // PID-40: Sexual Orientation
+        $d1 . hl7Text(str_replace('comment_OTH', 'OTH', $pdrow['gender_identity'] ?? '')) .    // PID-41: Gender Identity
         $d0;
 
     // ---- PD1 - Patient Additional Demographics ----
-    // PD1-4: Primary Care Provider (NPI^Last^First^MI) — only if provider assigned
+    // Per eCW ADT Inbound spec: PD1-1 (Seq#), PD1-4 (PCP), PD1-5 (Student), PD1-6 (Provider Name), PD1-15 (Adv Directive)
     $pd1_provider = hl7Provider($pdrow, 'att');
     if (!empty($pd1_provider)) {
+        // PD1-6: Provider full name (Last, First)
+        $pd1_provider_name = '';
+        if (!empty($pdrow['att_lname'])) {
+            $pd1_provider_name = hl7Text($pdrow['att_lname']);
+            if (!empty($pdrow['att_fname'])) {
+                $pd1_provider_name .= ', ' . hl7Text($pdrow['att_fname']);
+            }
+        }
         $out .= "PD1" .
-            $d1 .                              // PD1-1: Living Dependency
+            $d1 . "1" .                        // PD1-1: Sequence Number
             $d1 .                              // PD1-2: Living Arrangement
             $d1 .                              // PD1-3: Primary Facility
-            $d1 . $pd1_provider .              // PD1-4: Primary Care Provider
+            $d1 . $pd1_provider .              // PD1-4: Primary Care Provider (NPI^Last^First^MI)
+            $d1 .                              // PD1-5: Student Indicator
+            $d1 . $pd1_provider_name .         // PD1-6: Provider Full Name (Last, First)
             $d0;
     }
 
@@ -188,25 +202,26 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
 
     // ---- GT1 - Guarantor ----
     // Use patient as self-guarantor (most common case)
+    // Per eCW ADT Inbound spec: GT1-11 uses numeric code (1=Self per Appendix 2.3)
     $out .= "GT1" .
         $d1 . "1" .                                // GT1-1: Set ID
         $d1 .                                      // GT1-2: Guarantor Number
         $d1 . hl7Text($pdrow['lname']) .
             $d2 . hl7Text($pdrow['fname']) .
-            $d2 . hl7Text($pdrow['mname'] ?? '') . // GT1-3: Guarantor Name
-        $d1 .                                      // GT1-4: Guarantor Spouse Name
+            $d2 . hl7Text($pdrow['mname'] ?? '') . // GT1-3: Guarantor Name (Last^First^MI)
+        $d1 .                                      // GT1-4: Guarantor Spouse Name (N)
         $d1 . hl7Text($pdrow['street'] ?? '') .
-            $d2 .
+            $d2 . hl7Text($pdrow['street_line_2'] ?? '') .
             $d2 . hl7Text($pdrow['city'] ?? '') .
             $d2 . hl7Text($pdrow['state'] ?? '') .
-            $d2 . hl7Zip($pdrow['postal_code'] ?? '') . // GT1-5: Guarantor Address
+            $d2 . hl7Zip($pdrow['postal_code'] ?? '') . // GT1-5: Guarantor Address (Add1^Add2^City^State^ZIP)
         $d1 . hl7PhoneDigits($pdrow['phone_home'] ?? '') . // GT1-6: Guarantor Phone Home
-        $d1 . hl7PhoneDigits($pdrow['phone_biz'] ?? '') . // GT1-7: Guarantor Phone Biz
+        $d1 .                                      // GT1-7: Guarantor Phone Biz (N — not supported)
         $d1 . hl7Date($pdrow['DOB']) .             // GT1-8: Guarantor DOB
         $d1 . hl7Sex($pdrow['sex']) .              // GT1-9: Guarantor Sex
         $d1 .                                      // GT1-10: Guarantor Type
-        $d1 . 'Self' .                             // GT1-11: Guarantor Relationship
-        $d1 .                                      // GT1-12: Guarantor SSN
+        $d1 . '1' .                                // GT1-11: Guarantor Relationship (1=Self per Appendix 2.3)
+        $d1 . hl7SSNRaw($pdrow['ss'] ?? '') .      // GT1-12: Guarantor SSN
         $d0;
 
     // ---- NK1 - Next of Kin (Guardian) ----
@@ -243,6 +258,7 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
 
     // ---- IN1 - Insurance ----
     // Load insurance data using the same pattern as ORM order generation
+    // Per eCW ADT Inbound spec: IN1-15 (Plan Type), IN1-17 (Relationship code), IN1-20/21 (Benefits/COB)
     $payers = loadPayerInfo($pid);
     $setid = 0;
     foreach ($payers as $payer) {
@@ -251,37 +267,48 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         }
         $payer_object = $payer['object'];
         $payer_address = $payer_object->get_address();
+        // IN1-20: Map accept_assignment (TRUE → Y, FALSE/empty → empty)
+        $acceptAssign = '';
+        $rawAssign = $payer['data']['accept_assignment'] ?? '';
+        if (strtoupper($rawAssign) === 'TRUE') {
+            $acceptAssign = 'Y';
+        } elseif (strtoupper($rawAssign) === 'FALSE') {
+            $acceptAssign = 'N';
+        }
         $out .= "IN1" .
             $d1 . ++$setid .                                    // IN1-1: Set ID
-            $d1 .                                                // IN1-2: Insurance Plan ID
+            $d1 .                                                // IN1-2: Insurance Plan ID (N)
             $d1 . hl7Text($payer['company']['id']) .             // IN1-3: Insurance Company ID
             $d1 . hl7Text($payer['company']['name']) .           // IN1-4: Insurance Company Name
-            $d1 . hl7Text($payer_address->get_line1()) .         // IN1-5: Company Address
-                $d2 .
+            $d1 . hl7Text($payer_address->get_line1()) .         // IN1-5: Company Address (Add1^Add2^City^State^ZIP)
+                $d2 . hl7Text($payer_address->get_line2()) .
                 $d2 . hl7Text($payer_address->get_city()) .
                 $d2 . hl7Text($payer_address->get_state()) .
                 $d2 . hl7Zip($payer_address->get_zip()) .
-            $d1 .                                                // IN1-6: Contact Person
-            $d1 . hl7Phone($payer_object->get_phone()) .         // IN1-7: Phone
+            $d1 .                                                // IN1-6: Contact Person (N)
+            $d1 . hl7PhoneDigits($payer_object->get_phone()) .   // IN1-7: Phone (digits only per eCW)
             $d1 . hl7Text($payer['data']['group_number'] ?? '') . // IN1-8: Group Number
             $d1 . hl7Text($payer['data']['plan_name'] ?? '') .   // IN1-9: Group/Plan Name
-            $d1 . $d1 .                                          // IN1-10, IN1-11
+            $d1 . $d1 .                                          // IN1-10, IN1-11 (N)
             $d1 . hl7Date($payer['data']['date'] ?? '') .        // IN1-12: Effective Date
             $d1 . hl7Date($payer['data']['date_end'] ?? '') .    // IN1-13: Expiration Date
-            $d1 . $d1 .                                          // IN1-14, IN1-15
-            $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .  // IN1-16: Subscriber Name
+            $d1 .                                                // IN1-14: Authorization Info (N)
+            $d1 . hl7Text($payer['data']['policy_type'] ?? '') . // IN1-15: Plan Type
+            $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .  // IN1-16: Subscriber Name (Last^First^MI)
                 $d2 . hl7Text($payer['data']['subscriber_fname'] ?? '') .
                 $d2 . hl7Text($payer['data']['subscriber_mname'] ?? '') .
-            $d1 . hl7Relation($payer['data']['subscriber_relationship'] ?? '') . // IN1-17: Relationship
+            $d1 . hl7RelationCode($payer['data']['subscriber_relationship'] ?? '') . // IN1-17: Relationship (numeric per Appendix 2.3)
             $d1 . hl7Date($payer['data']['subscriber_DOB'] ?? '') . // IN1-18: Subscriber DOB
-            $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') . // IN1-19: Subscriber Address
+            $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') . // IN1-19: Subscriber Address (Add1^Add2^City^State^ZIP)
                 $d2 .
                 $d2 . hl7Text($payer['data']['subscriber_city'] ?? '') .
                 $d2 . hl7Text($payer['data']['subscriber_state'] ?? '') .
                 $d2 . hl7Zip($payer['data']['subscriber_postal_code'] ?? '') .
-            str_repeat($d1, 16) .                                // IN1-20 to IN1-35
+            $d1 . $acceptAssign .                                // IN1-20: Assignment of Benefits (Y/N)
+            $d1 . $setid .                                       // IN1-21: Coordination of Benefits (priority)
+            str_repeat($d1, 14) .                                // IN1-22 to IN1-35 (empty)
             $d1 . hl7Text($payer['data']['policy_number'] ?? '') . // IN1-36: Policy Number
-            str_repeat($d1, 6) .                                 // IN1-37 to IN1-42
+            str_repeat($d1, 6) .                                 // IN1-37 to IN1-42 (empty)
             $d1 . hl7Sex($payer['data']['subscriber_sex'] ?? '') . // IN1-43: Subscriber Sex
             $d0;
     }
@@ -308,4 +335,31 @@ function hl7Provider($pdrow, $prefix)
     }
 
     return hl7Text($npi) . '^' . hl7Text($lname) . '^' . hl7Text($fname) . '^' . hl7Text($mname);
+}
+
+/**
+ * Map subscriber/guarantor relationship to eCW numeric code.
+ *
+ * eCW ADT Inbound spec Appendix 2.3 defines numeric codes for GT1-11 and IN1-17:
+ *   1=Self, 2=Spouse, 3=Natural Child, 18=Parent, 99=Other
+ *
+ * @param  string $s  Relationship text from OpenEMR (e.g., 'self', 'spouse', 'child', 'other').
+ * @return string     Numeric code string per eCW Appendix 2.3.
+ */
+function hl7RelationCode($s)
+{
+    $tmp = strtolower(trim($s));
+    switch ($tmp) {
+        case 'self':
+        case '':
+            return '1';
+        case 'spouse':
+            return '2';
+        case 'child':
+            return '3';
+        case 'parent':
+            return '18';
+        default:
+            return '99';
+    }
 }

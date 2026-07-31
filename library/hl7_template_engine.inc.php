@@ -195,9 +195,12 @@ function build_sample_placeholders()
         '{patient.title}'          => 'Mr.',
         '{patient.suffix}'         => 'Jr.',
         '{patient.street_line_2}'  => 'Suite 200',
+        '{patient.county}'         => 'Los Angeles',
         '{patient.deceased_date}'  => '',
         '{patient.death_indicator}' => '',
         '{patient.marital_status_cap}' => 'Married',
+        '{patient.sexual_orientation}' => '20430005',
+        '{patient.gender_identity}'    => '446151000124109',
 
         '{provider.npi}'   => '1234567890',
         '{provider.fname}' => 'JANE',
@@ -285,9 +288,12 @@ function get_placeholder_reference()
             '{patient.title}'          => 'Title/Prefix (Mr., Mrs., etc.)',
             '{patient.suffix}'         => 'Name Suffix (Jr., Sr., etc.)',
             '{patient.street_line_2}'  => 'Street Address Line 2',
+            '{patient.county}'         => 'County Code (PID-12)',
             '{patient.deceased_date}'  => 'Deceased Date (YYYYMMDD)',
             '{patient.death_indicator}' => 'Death Indicator (Y or empty)',
             '{patient.marital_status_cap}' => 'Marital Status (Capitalized for eCW)',
+            '{patient.sexual_orientation}' => 'Sexual Orientation (SNOMED code per eCW Appendix 2.7)',
+            '{patient.gender_identity}'    => 'Gender Identity (SNOMED code per eCW Appendix 2.8)',
         ),
         'ADT Segments (Pre-built)' => array(
             '{adt.pd1_segment}'  => 'PD1 segment with primary care provider (or empty)',
@@ -470,21 +476,30 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
     $d0 = "\r";
 
     // PD1 segment (only if provider assigned)
+    // Per eCW ADT Inbound spec: PD1-1 (Seq#), PD1-4 (PCP), PD1-5 (Student), PD1-6 (Provider Name)
     $pd1Segment = '';
+    $pd1ProviderName = '';
     if (!empty($attFull)) {
-        $pd1Segment = "PD1{$d1}{$d1}{$d1}{$d1}{$attFull}{$d0}";
+        if (!empty($pdrow['att_lname'])) {
+            $pd1ProviderName = hl7Text($pdrow['att_lname']);
+            if (!empty($pdrow['att_fname'])) {
+                $pd1ProviderName .= ', ' . hl7Text($pdrow['att_fname']);
+            }
+        }
+        $pd1Segment = "PD1{$d1}1{$d1}{$d1}{$d1}{$attFull}{$d1}{$d1}{$pd1ProviderName}{$d0}";
     }
 
     // GT1 segment (patient as self-guarantor)
+    // Per eCW ADT Inbound spec: GT1-5 has Add2, GT1-7 is N, GT1-11 uses numeric code (1=Self)
     $gt1Segment = "GT1{$d1}1{$d1}{$d1}" .
         hl7Text($pdrow['lname'] ?? '') . $d2 . hl7Text($pdrow['fname'] ?? '') . $d2 . hl7Text($pdrow['mname'] ?? '') .
         "{$d1}{$d1}" .
-        hl7Text($pdrow['street'] ?? '') . $d2 . $d2 . hl7Text($pdrow['city'] ?? '') . $d2 . hl7Text($pdrow['state'] ?? '') . $d2 . hl7Zip($pdrow['postal_code'] ?? '') .
+        hl7Text($pdrow['street'] ?? '') . $d2 . hl7Text($pdrow['street_line_2'] ?? '') . $d2 . hl7Text($pdrow['city'] ?? '') . $d2 . hl7Text($pdrow['state'] ?? '') . $d2 . hl7Zip($pdrow['postal_code'] ?? '') .
         $d1 . (function_exists('hl7PhoneDigits') ? hl7PhoneDigits($pdrow['phone_home'] ?? '') : $phoneHomeRaw) .
-        $d1 . (function_exists('hl7PhoneDigits') ? hl7PhoneDigits($pdrow['phone_biz'] ?? '') : $phoneBizRaw) .
+        $d1 .
         $d1 . hl7Date($pdrow['DOB'] ?? '') .
         $d1 . hl7Sex($pdrow['sex'] ?? '') .
-        "{$d1}{$d1}Self{$d1}{$d0}";
+        "{$d1}{$d1}1{$d1}" . $ssRaw . $d0;
 
     // NK1 segment (only if guardian data exists)
     $nk1Segment = '';
@@ -513,6 +528,8 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
     }
 
     // IN1 segments (repeating — primary/secondary/tertiary)
+    // Per eCW ADT Inbound spec: IN1-7 digits only, IN1-15 plan type, IN1-17 numeric code,
+    // IN1-20 accept assignment (Y/N), IN1-21 COB priority
     $in1Segments = '';
     $pidVal = $pdrow['pid'] ?? 0;
     if (!empty($pidVal) && function_exists('loadPayerInfo')) {
@@ -524,33 +541,49 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
             }
             $payerObj = $payer['object'];
             $payerAddr = $payerObj->get_address();
+            // IN1-20: Map accept_assignment (TRUE → Y, FALSE → N)
+            $acceptAssign = '';
+            $rawAssign = $payer['data']['accept_assignment'] ?? '';
+            if (strtoupper($rawAssign) === 'TRUE') {
+                $acceptAssign = 'Y';
+            } elseif (strtoupper($rawAssign) === 'FALSE') {
+                $acceptAssign = 'N';
+            }
+            // IN1-17: Numeric relationship code per eCW Appendix 2.3
+            $relCode = function_exists('hl7RelationCode')
+                ? hl7RelationCode($payer['data']['subscriber_relationship'] ?? '')
+                : '1';
             $in1Segments .= "IN1" .
                 $d1 . ++$setid .
                 $d1 .
                 $d1 . hl7Text($payer['company']['id']) .
                 $d1 . hl7Text($payer['company']['name']) .
                 $d1 . hl7Text($payerAddr->get_line1()) .
-                    $d2 . $d2 . hl7Text($payerAddr->get_city()) .
+                    $d2 . hl7Text($payerAddr->get_line2()) .
+                    $d2 . hl7Text($payerAddr->get_city()) .
                     $d2 . hl7Text($payerAddr->get_state()) .
                     $d2 . hl7Zip($payerAddr->get_zip()) .
                 $d1 .
-                $d1 . hl7Phone($payerObj->get_phone()) .
+                $d1 . (function_exists('hl7PhoneDigits') ? hl7PhoneDigits($payerObj->get_phone()) : '') .
                 $d1 . hl7Text($payer['data']['group_number'] ?? '') .
                 $d1 . hl7Text($payer['data']['plan_name'] ?? '') .
                 $d1 . $d1 .
                 $d1 . hl7Date($payer['data']['date'] ?? '') .
                 $d1 . hl7Date($payer['data']['date_end'] ?? '') .
-                $d1 . $d1 .
+                $d1 .
+                $d1 . hl7Text($payer['data']['policy_type'] ?? '') .
                 $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .
                     $d2 . hl7Text($payer['data']['subscriber_fname'] ?? '') .
                     $d2 . hl7Text($payer['data']['subscriber_mname'] ?? '') .
-                $d1 . hl7Relation($payer['data']['subscriber_relationship'] ?? '') .
+                $d1 . $relCode .
                 $d1 . hl7Date($payer['data']['subscriber_DOB'] ?? '') .
                 $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') .
                     $d2 . $d2 . hl7Text($payer['data']['subscriber_city'] ?? '') .
                     $d2 . hl7Text($payer['data']['subscriber_state'] ?? '') .
                     $d2 . hl7Zip($payer['data']['subscriber_postal_code'] ?? '') .
-                str_repeat($d1, 16) .
+                $d1 . $acceptAssign .
+                $d1 . $setid .
+                str_repeat($d1, 14) .
                 $d1 . hl7Text($payer['data']['policy_number'] ?? '') .
                 str_repeat($d1, 6) .
                 $d1 . hl7Sex($payer['data']['subscriber_sex'] ?? '') .
@@ -591,9 +624,12 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
         '{patient.title}'          => hl7Text($pdrow['title'] ?? ''),
         '{patient.suffix}'         => hl7Text($pdrow['suffix'] ?? ''),
         '{patient.street_line_2}'  => hl7Text($pdrow['street_line_2'] ?? ''),
+        '{patient.county}'         => hl7Text($pdrow['county'] ?? ''),
         '{patient.deceased_date}'  => hl7Date($pdrow['deceased_date'] ?? ''),
         '{patient.death_indicator}' => !empty($pdrow['deceased_date']) ? 'Y' : '',
         '{patient.marital_status_cap}' => ucwords($pdrow['status'] ?? ''),
+        '{patient.sexual_orientation}' => hl7Text(str_replace('comment_OTH', 'OTH', $pdrow['sexual_orientation'] ?? '')),
+        '{patient.gender_identity}'    => hl7Text(str_replace('comment_OTH', 'OTH', $pdrow['gender_identity'] ?? '')),
 
         // Pre-built segments (include segment terminator, empty if not applicable)
         '{adt.pd1_segment}'  => $pd1Segment,
