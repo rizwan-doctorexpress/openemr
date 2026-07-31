@@ -1,5 +1,8 @@
 # eCW ADT inbound Integration (OpenEMR -> OIE -> eCW)
 
+> **Last updated:** July 29, 2026
+> **Status:** Working ✅ — ADT^A04 and ADT^A08 confirmed with real eCW, A08 duplicate patient bug fixed (PID-3 mismatch).
+
 ## Overview
 
 This document covers the **ADT inbound** interface — automatic HL7 ADT message generation and transmission from OpenEMR to eClinicalWorks (eCW) via OIE (Mirth Connect 4.5.2). When a patient is created or updated in OpenEMR, an ADT HL7 message is generated and pushed through MLLP to OIE, which forwards it to eCW.
@@ -367,7 +370,9 @@ PID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^{patient.fname}^{patient.m
 PV1|1|||||||{provider.att_full}|{provider.ref_full}|\r
 ```
 
-**ADT^A08 Template (ID=6)**: Same body as A04 — the `{event.type}` placeholder resolves to `A08`.
+**ADT^A08 Template (ID=6)**: Same PID line as A04 — PID-3 must be `{patient.pid}` (OpenEMR internal pid).
+
+> **Important**: The A08 template was previously using `{patient.alt_id}` for PID-3, which resolves to `pubpid`. Since A04 stores `{patient.pid}` as the External MRN in eCW, sending `{patient.alt_id}` in A08 caused eCW's "additional check rule" to fail (PID-3 mismatch → new patient created instead of update). Fixed July 29, 2026 — see Bug #7.
 
 **Important flags**: Both templates must have `is_default = 1` and `active = 1`.
 
@@ -576,6 +581,29 @@ if (isset($newData[0]) && is_array($newData[0])) {
 **Problem**: ADT^A08 template was created with `is_default = 0`. The `load_hl7_template()` function queries `WHERE is_default = 1 AND active = 1`, so it never matched.
 
 **Fix**: Set `is_default = 1` for the ADT^A08 template.
+
+### 7. ADT^A08 Creates Duplicate Patient in eCW (Critical — July 29, 2026)
+
+**Problem**: The ADT^A08 template was using `{patient.alt_id}` for PID-3. At A08 time, `{patient.alt_id}` resolves to `pubpid` (eCW account number, e.g., `56157`). However, the A04 template uses `{patient.pid}` (OpenEMR internal pid, e.g., `282`) for PID-3. This mismatch caused eCW's "additional check rule" to fail:
+
+1. A04 sends PID-3 = `282` (OpenEMR pid) → eCW stores External MRN = `282` for account `56157`
+2. A08 sends PID-3 = `56157` (pubpid) → eCW checks: does account `56157` have External MRN `56157`? No — it has `282` → **additional check fails → new patient created (duplicate)**
+
+eCW error message: *"The matched patient was not updated due to the failure of the additional check rule. The Account No and/or Ext MRN sent in the message is not present for the matched patient, resulting in a new patient being created."*
+
+**Root cause**: A04 and A08 templates used different values for PID-3 — A04 used `{patient.pid}`, A08 used `{patient.alt_id}`.
+
+**Fix**: Changed A08 template PID-3 from `{patient.alt_id}` to `{patient.pid}`:
+
+```
+-- Before (wrong):
+PID|1|{patient.pubpid}|{patient.alt_id}||{patient.lname}^...
+
+-- After (correct):
+PID|1|{patient.pubpid}|{patient.pid}||{patient.lname}^...
+```
+
+Now A04 and A08 both send PID-3 = OpenEMR pid. eCW's additional check passes and demographics are updated without creating a duplicate. Confirmed working with patient IN 16 (pid=282, eCW Acc: 56160) on July 29, 2026.
 
 ### 6. Template Overriding Code Changes
 
@@ -1033,11 +1061,57 @@ After all parts (A, B, C) are done:
 | `<ECW_HOST>` | eCW server IP (for OIE destination) | `10.7.106.3` |
 | `<ECW_PORT>` | eCW ADT inbound port | `10005` |
 
+---
+
+## Test Results (Live eCW — July 29, 2026)
+
+End-to-end testing performed with real eCW, confirming both ADT^A04 and ADT^A08 work correctly with no duplicate patient creation.
+
+### ADT^A04 — Patient IN 16 (pid=282, eCW Acc: 56160)
+
+| Field | Value |
+|-------|-------|
+| OpenEMR pid | 282 |
+| eCW Account (pubpid) | 56160 |
+| Message sent | `PID\|1\|282\|282\|282\|IN 16^Patient^\|\|20260710\|M\|...` |
+| Result | **Pass ✅** — Patient created in eCW with account 56160 |
+
+### ADT^A08 — Patient IN 16 (pid=282, eCW Acc: 56160)
+
+| Field | Value |
+|-------|-------|
+| OpenEMR pid | 282 |
+| eCW Account (pubpid) | 56160 |
+| Change tested | Sex: M → F |
+| Message sent | `PID\|1\|56160\|282\|\|IN 16^Patient^\|\|20260710\|F\|...` |
+| Result | **Pass ✅** — Demographics updated in eCW, **no duplicate patient created** |
+
+### Key Fix Applied
+
+The A08 template PID-3 was changed from `{patient.alt_id}` (= pubpid) to `{patient.pid}` (= OpenEMR internal pid). This ensures the External MRN in A08 matches what eCW stored from the original A04, satisfying eCW's additional check rule. See Bug #7 for full details.
+
 ### eCW Matching Considerations
 
-- PID-2 (pubpid) is the key identifier eCW uses to match patients
-- Initially pubpid = pid (same number), but once eCW registers the patient and sends back an A04/A08 inbound, their MRN will be stored in pubpid
+- PID-2 (pubpid) is the eCW account number. PID-3 (pid) is the External MRN eCW stores for cross-reference.
+- Initially pubpid = pid (same number), but once eCW assigns its own account number via the reflex A04, pubpid becomes the eCW-assigned value.
 - The inbound ADT channel (CH-H) is now operational and handles receiving eCW's MRN and updating pubpid — see [ECW_ADT_Outbound.md](./ECW_ADT_Outbound.md)
+
+**eCW matching levels for A08** (from eCW ADT Inbound spec):
+
+| Level | Matching Fields | Notes |
+|-------|----------------|-------|
+| 1a | PID-3 (Ext MRN) + PID-7 (DOB) | Primary — uses our OpenEMR pid |
+| 1b | PID-2 (eCW Account) + PID-7 (DOB) | Secondary |
+| 2 | PID-5 (Name) + PID-7 (DOB) | Fallback |
+
+After matching, eCW applies an **additional check rule**: the PID-3 value in the A08 must match the External MRN stored from the original A04. If PID-3 differs, eCW creates a new patient instead of updating.
+
+**Fields that must NOT change in A08** (used for matching):
+- PID-7 (DOB) — present in all match levels; changing DOB always creates a duplicate
+- PID-2 (eCW Account / pubpid) — used in Level 1b
+- PID-5 (Patient Name) — used in Level 2
+
+**Safely updatable fields**: address, phone, SSN, race, ethnicity, language, marital status, providers.
 
 ### Re-push Prevention
 

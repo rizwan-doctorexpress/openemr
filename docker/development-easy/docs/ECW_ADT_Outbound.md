@@ -1,8 +1,8 @@
 # eCW ADT outbound Integration (eCW -> OIE -> OpenEMR)
 
-> **Last updated:** July 28, 2026
+> **Last updated:** July 30, 2026
 >
-> **Status:** Tested end-to-end on Live Dev Server (dev-openemr.doctorsexpress.ky) with real eCW — working ✅ (re-validated July 28, 2026 — ADT^A04 and ADT^A08 both confirmed)
+> **Status:** Tested end-to-end on Live Dev Server (dev-openemr.doctorsexpress.ky) with real eCW — working ✅ (re-validated July 28, 2026 — ADT^A04 and ADT^A08 both confirmed). NK1/GT1/IN1/PD1 segment parsing added July 30, 2026. Extended with PID-29/30/40/41, IN1-8/9/12/13/43, NK1-15, GT1-7 gap closure.
 
 ## Overview
 
@@ -82,6 +82,14 @@ Create or Update patient_data
   |-- Ambiguous match (-1) → INSERT new, flag for review
   |
   v
+Process NK1/GT1/IN1/PD1 segments (if present)
+  |-- NK1 → UPDATE guardian + emergency contact fields (incl. guardiansex) in patient_data
+  |-- GT1 → Fallback guardian (only if NK1 absent, skip if "Self", incl. guardianworkphone)
+  |-- IN1 → Lookup/create insurance_companies, create/update insurance_data
+  |         (group_number, plan_name, effective dates, subscriber_mname, subscriber_sex)
+  |-- PD1 → Primary Care Provider NPI lookup → UPDATE providerID
+  |
+  v
 Return ACK (empty string = success → AA, error string → AE)
 ```
 
@@ -125,6 +133,23 @@ PID|1|7779|ExtMRN||Test^Test^||19670502|F||White|123 HIGH WAY^^Westboro^MA^01581
 PV1|1||TESTL^TESTLOCATION||||1234567890^Willis^Sam,M|7489456312^Test^Test^Test|7489456312^Test^Test^Test|
 ```
 
+### eCW ADT^A08 with NK1/GT1/IN1 (From July 30, 2026 Live Meeting)
+
+```
+PID|1|56164||56164|Testecw^ADT^||20050101|M||Acoma|10 Baker Street^Test Add2^Newyork^AE^12345|0|5646456566|^1234678956|English|M|||||||||||Y|||^^^^|||||||||
+NK1|1|13038|Testecw^Testecw^Baker Street|Test Add2|Newyork|AE|12345|564-645-6566|5646456566|||Brother|BRO|1
+GT1|1|56164|Testecw^ADT^||10 Baker Street^^Newyork^AE^12345|5646456566||20050101|M||Self||
+IN1|1|3||AETNA INTERNATIONAL|2ND FLOOR, NORTH BUILDING^CARIBBEAN PLAZA, WEST BAY ROAD^George Town^^|||||||||56164|CI|Testecw^ADT|Self|01/01/2005|10 Baker Street^Test Add2^Newyork^AE^12345|^^||B|||V|||||||||||df4578||||||||||||
+```
+
+**Key observations from this sample**:
+- PID-11 component 2 contains `Test Add2` → `street_line_2`
+- PID-12 contains `0` → `county`
+- PID-14 is `^1234678956` (phone in component 2, not 1) → `phone_biz` via fallback
+- NK1-3 has non-standard layout: `Last^First^Street` (address in component 3)
+- GT1-11 is `Self` → skipped (patient is own guarantor)
+- IN1-36 contains policy number `df4578`
+
 ---
 
 ## Segment-by-Segment Field Reference
@@ -167,10 +192,10 @@ PV1|1||TESTL^TESTLOCATION||||1234567890^Willis^Sam,M|7489456312^Test^Test^Test|7
 | Sex | PID.08 | O | 1 | `sex` | `M`/`F`/`Male`/`Female` → stored as `Male`/`Female` |
 | Patient Alias | PID.09 | N | - | (ignored) | Not used |
 | Race | PID.10 | O | 50 | `race` | Race text (e.g., `White`) |
-| Address | PID.11 | O | 250 | `street^^city^state^postal_code` | 5 components |
-| County Code | PID.12 | N | - | (ignored) | Not used |
+| Address | PID.11 | O | 250 | `street^street_line_2^city^state^postal_code` | 5 components; street_line_2 now parsed |
+| County Code | PID.12 | O | - | `county` | Now parsed and stored |
 | Phone + Email | PID.13 | O | 255 | `phone_home^email` | Phone normalized to `(NNN) NNN-NNNN` |
-| Phone Business | PID.14 | O | 30 | `phone_biz` | Normalized to `(NNN) NNN-NNNN` |
+| Phone Business | PID.14 | O | 30 | `phone_biz` | Normalized; handles eCW `^phone` format (component 2 fallback) |
 | Primary Language | PID.15 | O | 60 | `language` | Language text (e.g., `English`) |
 | Marital Status | PID.16 | O | 250 | `status` | Maps to `patient_data.status` |
 | Religion | PID.17 | N | - | (ignored) | Not used |
@@ -179,6 +204,10 @@ PV1|1||TESTL^TESTLOCATION||||1234567890^Willis^Sam,M|7489456312^Test^Test^Test|7
 | Driver's License | PID.20 | N | - | (ignored) | Not used |
 | Mother's Identifier | PID.21 | N | - | (ignored) | Not used |
 | Ethnicity | PID.22 | O | 250 | `ethnicity` | Ethnicity text |
+| Patient Death Date | PID.29 | O | 26 | `deceased_date` | YYYYMMDD or YYYYMMDDHHmmss → `YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS` |
+| Patient Death Indicator | PID.30 | O | 1 | `deceased_date` (fallback) | If `Y` and no PID-29, sets `deceased_date` to current date |
+| Sexual Orientation | PID.40 | O | 250 | `sexual_orientation` | Code^Description — stores description if present |
+| Gender Identity | PID.41 | O | 250 | `gender_identity` | Code^Description — stores description if present |
 
 ### PV1 - Patient Visit
 
@@ -188,6 +217,72 @@ PV1|1||TESTL^TESTLOCATION||||1234567890^Willis^Sam,M|7489456312^Test^Test^Test|7
 | Patient Class | PV1.02 | N | Not currently used for inbound |
 | Attending Provider | PV1.07 | O | `NPI^Last^First^MI` (not currently mapped to OpenEMR provider) |
 | Referring Provider | PV1.08 | O | `NPI^Last^First^MI` (not currently mapped) |
+
+### PD1 - Patient Additional Demographics (Added July 30, 2026)
+
+| Field | Position | eCW Value | OpenEMR Column | Notes |
+|-------|----------|-----------|----------------|-------|
+| Primary Care Provider | PD1.04 | `NPI^Last^First^MI^Prefix^Suffix^Degree` | `providerID` | Looks up NPI in `users` table; logs warning if not found |
+
+### NK1 - Next of Kin / Guardian (Added July 30, 2026)
+
+eCW sends NK1 in a **non-standard layout** — address fields are spread across NK1-3 through NK1-7 instead of using the standard XAD composite in NK1-4.
+
+| Field | Position | eCW Value | OpenEMR Column | Notes |
+|-------|----------|-----------|----------------|-------|
+| Set ID | NK1.01 | `1` | (ignored) | |
+| ID | NK1.02 | `13038` | (ignored) | eCW internal ID |
+| Name+Street | NK1.03 | `Last^First^Street` | `guardiansname`, `guardianaddress` | Non-standard: comp 1=last, 2=first, 3=street |
+| Street Line 2 | NK1.04 | `Test Add2` | appended to `guardianaddress` | |
+| City | NK1.05 | `Newyork` | `guardiancity` | |
+| State | NK1.06 | `AE` | `guardianstate` | |
+| Postal Code | NK1.07 | `12345` | `guardianpostalcode` | |
+| Home Phone | NK1.08 | `564-645-6566` | `guardianphone`, `phone_contact` | Normalized to `(NNN) NNN-NNNN` |
+| Work Phone | NK1.09 | `5646456566` | `guardianworkphone` | Normalized |
+| Relationship | NK1.12 | `Brother` | `guardianrelationship`, `contact_relationship` | |
+| Administrative Sex | NK1.15 | `M` or `F` | `guardiansex` | `M`→`Male`, `F`→`Female` |
+
+**eCW sample**: `NK1|1|13038|Testecw^Testecw^Baker Street|Test Add2|Newyork|AE|12345|564-645-6566|5646456566|||Brother|BRO|1`
+
+### GT1 - Guarantor / Fallback Guardian (Added July 30, 2026)
+
+Used as **fallback** when NK1 is absent. If GT1-11 = "Self", the patient is their own guarantor and this segment is skipped.
+
+| Field | Position | eCW Value | OpenEMR Column | Notes |
+|-------|----------|-----------|----------------|-------|
+| Set ID | GT1.01 | `1` | (ignored) | |
+| ID | GT1.02 | `56164` | (ignored) | |
+| Name | GT1.03 | `Last^First` | `guardiansname` | Combined as "First Last" |
+| Address | GT1.05 | `Street^^City^State^ZIP` | `guardianaddress`, `guardiancity`, `guardianstate`, `guardianpostalcode` | Standard XAD composite |
+| Phone | GT1.06 | `5646456566` | `guardianphone`, `phone_contact` | Normalized |
+| Work Phone | GT1.07 | | `guardianworkphone` | Normalized |
+| Sex | GT1.09 | `M` | `guardiansex` | `M`→`Male`, `F`→`Female` |
+| Relationship | GT1.11 | `Self` | `guardianrelationship` | If "Self" → skip entire segment |
+
+**eCW sample**: `GT1|1|56164|Testecw^ADT^||10 Baker Street^^Newyork^AE^12345|5646456566||20050101|M||Self||`
+
+### IN1 - Insurance (Added July 30, 2026)
+
+Multiple IN1 segments may appear (one per insurance tier). Set ID maps to type: 1=primary, 2=secondary, 3=tertiary.
+
+| Field | Position | eCW Value | Target | Notes |
+|-------|----------|-----------|--------|-------|
+| Set ID | IN1.01 | `1` | Insurance type (1=primary, 2=secondary, 3=tertiary) | |
+| Plan ID | IN1.03 | | (ignored) | |
+| Company Name | IN1.04 | `AETNA INTERNATIONAL` | `insurance_companies.name` | Lookup or create company |
+| Company Address | IN1.05 | `Street^Street2^City^State^ZIP` | `addresses` table for company | Stored via addresses table |
+| Group Number | IN1.08 | | `group_number` | |
+| Group Name | IN1.09 | | `plan_name` | Maps to insurance_data.plan_name |
+| Plan Effective Date | IN1.12 | `YYYYMMDD` or `MM/DD/YYYY` | `date` (effective_date) | Parses both formats |
+| Plan Expiration Date | IN1.13 | `YYYYMMDD` or `MM/DD/YYYY` | `date_end` | Parses both formats |
+| Subscriber Name | IN1.16 | `Last^First^Middle` | `subscriber_lname`, `subscriber_fname`, `subscriber_mname` | Now includes middle name |
+| Subscriber Relationship | IN1.17 | `Self` | `subscriber_relationship` | |
+| Subscriber DOB | IN1.18 | `01/01/2005` or `YYYYMMDD` | `subscriber_DOB` | Parses both MM/DD/YYYY and YYYYMMDD |
+| Subscriber Address | IN1.19 | `Street^Street2^City^State^ZIP` | `subscriber_street`, `subscriber_street_line_2`, `subscriber_city`, `subscriber_state`, `subscriber_postal_code` | |
+| Policy Number | IN1.36 | `df4578` | `policy_number` | |
+| Subscriber Sex | IN1.43 | `M` or `F` | `subscriber_sex` | `M`→`Male`, `F`→`Female` |
+
+**eCW sample**: `IN1|1|3||AETNA INTERNATIONAL|2ND FLOOR, NORTH BUILDING^CARIBBEAN PLAZA, WEST BAY ROAD^George Town^^|||||||||56164|CI|Testecw^ADT|Self|01/01/2005|10 Baker Street^Test Add2^Newyork^AE^12345|^^||B|||V|||||||||||df4578||||||||||||`
 
 ---
 
@@ -260,9 +355,14 @@ The main ADT inbound processing handler.
 
 | Function | Purpose |
 |----------|---------|
-| `receive_hl7_adt($hl7)` | Main entry point — parses, matches patient, creates/updates |
-| `extract_pid_demographics($pid, $d2)` | Extracts all PID fields into OpenEMR-compatible array |
+| `receive_hl7_adt($hl7)` | Main entry point — parses, matches patient, creates/updates, processes NK1/GT1/IN1 |
+| `extract_pid_demographics($pid, $d2)` | Extracts all PID fields into OpenEMR-compatible array (incl. street_line_2, county, deceased_date, sexual_orientation, gender_identity) |
 | `create_patient_from_hl7($patient)` | INSERTs new patient with all demographics |
+| `extract_nk1_data($nk1, $d2)` | Parses eCW non-standard NK1 → guardian + emergency contact fields |
+| `extract_gt1_data($gt1, $d2)` | Parses GT1 → fallback guardian (skipped if "Self") |
+| `extract_in1_insurance($in1, $d2)` | Parses IN1 → insurance company + subscriber data |
+| `store_hl7_insurance($pid, $ins_data)` | Looks up/creates insurance company, creates/updates insurance_data record |
+| `extract_pd1_data($pd1, $d2)` | Parses PD1-4 → provider NPI lookup → providerID |
 | `adt_normalize_phone($phone)` | Normalizes phone to `(NNN) NNN-NNNN` format |
 | `adt_normalize_ssn($ss)` | Normalizes SSN to `NNN-NN-NNNN` format |
 | `parse_hl7_segments($hl7)` | Generic HL7 parser (shared by ADT/SIU/DFT handlers) |
@@ -277,8 +377,31 @@ Note: This is the **opposite** of outbound normalization. Outbound strips format
 
 **Updatable fields** (only non-empty values are updated):
 ```
-fname, lname, mname, DOB, sex, street, city, state, postal_code,
-phone_home, phone_biz, ss, pubpid, email, race, ethnicity, language, status
+fname, lname, mname, DOB, sex, street, street_line_2, city, state, postal_code, county,
+phone_home, phone_biz, ss, pubpid, email, race, ethnicity, language, status,
+deceased_date, sexual_orientation, gender_identity
+```
+
+**Guardian/contact fields** (updated via NK1 or GT1 segment processing):
+```
+guardiansname, guardianrelationship, guardiansex, guardianaddress, guardiancity,
+guardianstate, guardianpostalcode, guardianphone, guardianworkphone,
+contact_relationship, phone_contact
+```
+
+**Insurance fields** (updated via IN1 segment → `insurance_data` + `insurance_companies` tables):
+```
+insurance_companies: name, address (via addresses table)
+insurance_data: type, provider, policy_number, group_number, plan_name,
+  subscriber_lname, subscriber_mname, subscriber_fname, subscriber_relationship,
+  subscriber_DOB, subscriber_sex, subscriber_street, subscriber_street_line_2,
+  subscriber_city, subscriber_state, subscriber_postal_code,
+  date (effective_date), date_end (expiration_date)
+```
+
+**Provider field** (updated via PD1 segment):
+```
+providerID (Primary Care Provider via NPI lookup in users table)
 ```
 
 #### 2. `library/mllp_listener.php` (NOT MODIFIED)

@@ -173,9 +173,10 @@ function receive_hl7_adt($hl7)
             // Patient found — update demographics
             $updatable_fields = [
                 'fname', 'lname', 'mname', 'DOB', 'sex',
-                'street', 'city', 'state', 'postal_code',
+                'street', 'street_line_2', 'city', 'state', 'postal_code', 'county',
                 'phone_home', 'phone_biz', 'ss', 'pubpid',
                 'email', 'race', 'ethnicity', 'language', 'status',
+                'deceased_date', 'sexual_orientation', 'gender_identity',
             ];
             $update_fields = [];
             $update_binds = [];
@@ -222,6 +223,87 @@ function receive_hl7_adt($hl7)
             );
         }
 
+        // ── Process NK1, GT1, IN1 segments ──
+        $patient_pid = $match_pid > 0 ? $match_pid : ($new_pid ?? 0);
+
+        if ($patient_pid > 0) {
+            // NK1 → Guardian + Emergency Contact
+            if (!empty($segments['NK1'])) {
+                $guardian = extract_nk1_data($segments['NK1'][0], $d2);
+                if (!empty($guardian)) {
+                    $g_fields = [];
+                    $g_binds = [];
+                    foreach ($guardian as $col => $val) {
+                        $g_fields[] = "$col = ?";
+                        $g_binds[] = $val;
+                    }
+                    $g_binds[] = $patient_pid;
+                    sqlStatement(
+                        "UPDATE patient_data SET " . implode(', ', $g_fields) . ", date = NOW() WHERE pid = ?",
+                        $g_binds
+                    );
+                    EventAuditLogger::instance()->newEvent(
+                        "mllp_adt_receive", "system", "", 1,
+                        "ADT NK1 processed - Guardian/contact updated for PID: $patient_pid"
+                    );
+                }
+            }
+
+            // GT1 → Fallback Guardian (only if NK1 absent)
+            if (empty($segments['NK1']) && !empty($segments['GT1'])) {
+                $guardian = extract_gt1_data($segments['GT1'][0], $d2);
+                if (!empty($guardian)) {
+                    $g_fields = [];
+                    $g_binds = [];
+                    foreach ($guardian as $col => $val) {
+                        $g_fields[] = "$col = ?";
+                        $g_binds[] = $val;
+                    }
+                    $g_binds[] = $patient_pid;
+                    sqlStatement(
+                        "UPDATE patient_data SET " . implode(', ', $g_fields) . ", date = NOW() WHERE pid = ?",
+                        $g_binds
+                    );
+                    EventAuditLogger::instance()->newEvent(
+                        "mllp_adt_receive", "system", "", 1,
+                        "ADT GT1 processed - Guardian updated for PID: $patient_pid"
+                    );
+                }
+            }
+
+            // IN1 → Insurance (supports multiple: primary/secondary/tertiary)
+            if (!empty($segments['IN1'])) {
+                foreach ($segments['IN1'] as $in1_seg) {
+                    $ins = extract_in1_insurance($in1_seg, $d2);
+                    if (!empty($ins)) {
+                        store_hl7_insurance($patient_pid, $ins);
+                    }
+                }
+            }
+
+            // PD1 → Primary Care Provider assignment
+            if (!empty($segments['PD1'])) {
+                $pd1_data = extract_pd1_data($segments['PD1'][0], $d2);
+                if (!empty($pd1_data)) {
+                    $pd1_fields = [];
+                    $pd1_binds = [];
+                    foreach ($pd1_data as $col => $val) {
+                        $pd1_fields[] = "$col = ?";
+                        $pd1_binds[] = $val;
+                    }
+                    $pd1_binds[] = $patient_pid;
+                    sqlStatement(
+                        "UPDATE patient_data SET " . implode(', ', $pd1_fields) . ", date = NOW() WHERE pid = ?",
+                        $pd1_binds
+                    );
+                    EventAuditLogger::instance()->newEvent(
+                        "mllp_adt_receive", "system", "", 1,
+                        "ADT PD1 processed - Provider assigned for PID: $patient_pid"
+                    );
+                }
+            }
+        }
+
         return '';
     } finally {
         $GLOBALS['_adt_receiving_in_progress'] = false;
@@ -245,6 +327,10 @@ function receive_hl7_adt($hl7)
  *   PID-16: Marital Status
  *   PID-19: SSN (digits only or with dashes)
  *   PID-22: Ethnicity
+ *   PID-29: Patient Death Date/Time
+ *   PID-30: Patient Death Indicator (Y/N)
+ *   PID-40: Sexual Orientation (code^description)
+ *   PID-41: Gender Identity (code^description)
  *
  * @param  array  $pid  PID segment fields
  * @param  string $d2   Component delimiter (^)
@@ -283,12 +369,16 @@ function extract_pid_demographics($pid, $d2)
     // PID-10: Race
     $race = mllp_hl7_decode(explode($d2, $pid[10] ?? '')[0]);
 
-    // PID-11: Address (street^^city^state^zip)
+    // PID-11: Address (street^street2^city^state^zip)
     $addr_parts = explode($d2, $pid[11] ?? '');
     $street = mllp_hl7_decode($addr_parts[0] ?? '');
+    $street_line_2 = mllp_hl7_decode($addr_parts[1] ?? '');
     $city = mllp_hl7_decode($addr_parts[2] ?? '');
     $state = mllp_hl7_decode($addr_parts[3] ?? '');
     $postal_code = mllp_hl7_decode($addr_parts[4] ?? '');
+
+    // PID-12: County Code
+    $county = mllp_hl7_decode($pid[12] ?? '');
 
     // PID-13: Home Phone^Email (eCW sends phone as digits or formatted)
     $pid13_parts = explode($d2, $pid[13] ?? '');
@@ -296,8 +386,12 @@ function extract_pid_demographics($pid, $d2)
     $phone_home = adt_normalize_phone($phone_home_raw);
     $email = mllp_hl7_decode($pid13_parts[1] ?? '');
 
-    // PID-14: Business Phone
-    $phone_biz_raw = mllp_hl7_decode($pid[14] ?? '');
+    // PID-14: Business Phone (eCW may send ^phone in component 2)
+    $pid14_parts = explode($d2, $pid[14] ?? '');
+    $phone_biz_raw = mllp_hl7_decode($pid14_parts[0] ?? '');
+    if (empty($phone_biz_raw)) {
+        $phone_biz_raw = mllp_hl7_decode($pid14_parts[1] ?? '');
+    }
     $phone_biz = adt_normalize_phone($phone_biz_raw);
 
     // PID-15: Primary Language
@@ -313,26 +407,61 @@ function extract_pid_demographics($pid, $d2)
     // PID-22: Ethnicity
     $ethnicity = mllp_hl7_decode(explode($d2, $pid[22] ?? '')[0]);
 
+    // PID-29: Patient Death Date/Time (YYYYMMDD or YYYYMMDDHHmmss)
+    $deceased_date_raw = $pid[29] ?? '';
+    $deceased_date = '';
+    if (strlen($deceased_date_raw) >= 8 && ctype_digit(substr($deceased_date_raw, 0, 8))) {
+        $deceased_date = substr($deceased_date_raw, 0, 4) . '-' . substr($deceased_date_raw, 4, 2) . '-' . substr($deceased_date_raw, 6, 2);
+        if (strlen($deceased_date_raw) >= 14) {
+            $deceased_date .= ' ' . substr($deceased_date_raw, 8, 2) . ':' . substr($deceased_date_raw, 10, 2) . ':' . substr($deceased_date_raw, 12, 2);
+        }
+    }
+
+    // PID-30: Patient Death Indicator (Y/N) — fallback if no death date
+    $deceased_indicator = strtoupper(trim($pid[30] ?? ''));
+    if ($deceased_indicator === 'Y' && empty($deceased_date)) {
+        $deceased_date = date('Y-m-d');
+    }
+
+    // PID-40: Sexual Orientation (code^description — store description if present)
+    $pid40_parts = explode($d2, $pid[40] ?? '');
+    $sexual_orientation = mllp_hl7_decode($pid40_parts[1] ?? '');
+    if (empty($sexual_orientation)) {
+        $sexual_orientation = mllp_hl7_decode($pid40_parts[0] ?? '');
+    }
+
+    // PID-41: Gender Identity (code^description — store description if present)
+    $pid41_parts = explode($d2, $pid[41] ?? '');
+    $gender_identity = mllp_hl7_decode($pid41_parts[1] ?? '');
+    if (empty($gender_identity)) {
+        $gender_identity = mllp_hl7_decode($pid41_parts[0] ?? '');
+    }
+
     return [
-        'ext_pid'     => $ext_pid,
-        'pubpid'      => $pubpid,
-        'fname'       => $fname,
-        'lname'       => $lname,
-        'mname'       => $mname,
-        'DOB'         => $dob,
-        'sex'         => $sex,
-        'street'      => $street,
-        'city'        => $city,
-        'state'       => $state,
-        'postal_code' => $postal_code,
-        'phone_home'  => $phone_home,
-        'phone_biz'   => $phone_biz,
-        'ss'          => $ss,
-        'email'       => $email,
-        'race'        => $race,
-        'ethnicity'   => $ethnicity,
-        'language'    => $language,
-        'status'      => $marital_status,
+        'ext_pid'       => $ext_pid,
+        'pubpid'        => $pubpid,
+        'fname'         => $fname,
+        'lname'         => $lname,
+        'mname'         => $mname,
+        'DOB'           => $dob,
+        'sex'           => $sex,
+        'street'        => $street,
+        'street_line_2' => $street_line_2,
+        'city'          => $city,
+        'state'         => $state,
+        'postal_code'   => $postal_code,
+        'county'        => $county,
+        'phone_home'    => $phone_home,
+        'phone_biz'     => $phone_biz,
+        'ss'            => $ss,
+        'email'         => $email,
+        'race'          => $race,
+        'ethnicity'     => $ethnicity,
+        'language'          => $language,
+        'status'            => $marital_status,
+        'deceased_date'     => $deceased_date,
+        'sexual_orientation' => $sexual_orientation,
+        'gender_identity'   => $gender_identity,
     ];
 }
 
@@ -397,9 +526,10 @@ function create_patient_from_hl7($patient)
         "pid = ?, uuid = ?, pubpid = ?, " .
         "fname = ?, lname = ?, mname = ?, " .
         "DOB = ?, sex = ?, " .
-        "street = ?, city = ?, state = ?, postal_code = ?, " .
+        "street = ?, street_line_2 = ?, city = ?, state = ?, postal_code = ?, county = ?, " .
         "phone_home = ?, phone_biz = ?, ss = ?, " .
         "email = ?, race = ?, ethnicity = ?, language = ?, status = ?, " .
+        "deceased_date = ?, sexual_orientation = ?, gender_identity = ?, " .
         "date = NOW(), regdate = NOW()";
 
     sqlInsert($sql, [
@@ -412,9 +542,11 @@ function create_patient_from_hl7($patient)
         $patient['DOB'],
         $patient['sex'],
         $patient['street'],
+        $patient['street_line_2'] ?? '',
         $patient['city'],
         $patient['state'],
         $patient['postal_code'],
+        $patient['county'] ?? '',
         $patient['phone_home'],
         $patient['phone_biz'],
         $patient['ss'],
@@ -423,9 +555,525 @@ function create_patient_from_hl7($patient)
         $patient['ethnicity'] ?? '',
         $patient['language'] ?? '',
         $patient['status'] ?? '',
+        !empty($patient['deceased_date']) ? $patient['deceased_date'] : null,
+        $patient['sexual_orientation'] ?? '',
+        $patient['gender_identity'] ?? '',
     ]);
 
     return $new_pid;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// NK1 / GT1 / IN1 Segment Parsers (eCW ADT)
+// ══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Extract guardian and emergency contact data from an NK1 segment.
+ *
+ * eCW sends NK1 in a non-standard layout — address fields are spread across
+ * NK1-3 through NK1-7 instead of using the standard XAD composite in NK1-4:
+ *   NK1-3: Name^Name^Street  (components 1=last, 2=first, 3=street)
+ *   NK1-4: Street line 2
+ *   NK1-5: City
+ *   NK1-6: State
+ *   NK1-7: Postal code
+ *   NK1-8: Home phone
+ *   NK1-9: Work phone
+ *   NK1-12: Relationship text
+ *   NK1-15: Administrative Sex (M/F)
+ *
+ * @param  array  $nk1  NK1 segment fields
+ * @param  string $d2   Component delimiter (^)
+ * @return array        Guardian/contact data keyed by patient_data column names
+ */
+function extract_nk1_data($nk1, $d2)
+{
+    $name_parts = explode($d2, $nk1[3] ?? '');
+    $last_name  = mllp_hl7_decode($name_parts[0] ?? '');
+    $first_name = mllp_hl7_decode($name_parts[1] ?? '');
+    $street     = mllp_hl7_decode($name_parts[2] ?? '');
+
+    if (empty($last_name) && empty($first_name)) {
+        return [];
+    }
+
+    $street_line_2 = mllp_hl7_decode($nk1[4] ?? '');
+    $city          = mllp_hl7_decode($nk1[5] ?? '');
+    $state         = mllp_hl7_decode($nk1[6] ?? '');
+    $postal_code   = mllp_hl7_decode($nk1[7] ?? '');
+    $phone_home    = adt_normalize_phone(mllp_hl7_decode($nk1[8] ?? ''));
+    $phone_work    = adt_normalize_phone(mllp_hl7_decode($nk1[9] ?? ''));
+    $relationship  = mllp_hl7_decode($nk1[12] ?? '');
+
+    // NK1-15: Administrative Sex (M/F)
+    $sex_raw = strtoupper(trim($nk1[15] ?? ''));
+    $nk1_sex = '';
+    if ($sex_raw === 'M' || $sex_raw === 'MALE') {
+        $nk1_sex = 'Male';
+    } elseif ($sex_raw === 'F' || $sex_raw === 'FEMALE') {
+        $nk1_sex = 'Female';
+    }
+
+    // Combine street + street_line_2 into guardianaddress
+    $full_address = $street;
+    if (!empty($street_line_2)) {
+        $full_address .= (!empty($full_address) ? ', ' : '') . $street_line_2;
+    }
+
+    // Build guardian name as "First Last"
+    $guardian_name = trim("$first_name $last_name");
+
+    $data = [];
+    if (!empty($guardian_name)) {
+        $data['guardiansname'] = $guardian_name;
+    }
+    if (!empty($relationship)) {
+        $data['guardianrelationship'] = $relationship;
+        $data['contact_relationship'] = $relationship;
+    }
+    if (!empty($full_address)) {
+        $data['guardianaddress'] = $full_address;
+    }
+    if (!empty($city)) {
+        $data['guardiancity'] = $city;
+    }
+    if (!empty($state)) {
+        $data['guardianstate'] = $state;
+    }
+    if (!empty($postal_code)) {
+        $data['guardianpostalcode'] = $postal_code;
+    }
+    if (!empty($phone_home)) {
+        $data['guardianphone'] = $phone_home;
+        $data['phone_contact'] = $phone_home;
+    }
+    if (!empty($phone_work)) {
+        $data['guardianworkphone'] = $phone_work;
+    }
+    if (!empty($nk1_sex)) {
+        $data['guardiansex'] = $nk1_sex;
+    }
+
+    return $data;
+}
+
+/**
+ * Extract fallback guardian data from a GT1 (Guarantor) segment.
+ *
+ * Only used when NK1 is absent. If GT1-11 is "Self", the patient is their
+ * own guarantor and no separate guardian record is needed — returns empty array.
+ *
+ * GT1 layout (eCW format):
+ *   GT1-3:  Guarantor Name (Last^First)
+ *   GT1-5:  Address (Street^^City^State^ZIP) — standard XAD composite
+ *   GT1-6:  Home phone
+ *   GT1-7:  Business phone
+ *   GT1-9:  Sex (M/F)
+ *   GT1-11: Relationship (e.g. "Self", "Parent")
+ *
+ * @param  array  $gt1  GT1 segment fields
+ * @param  string $d2   Component delimiter (^)
+ * @return array        Guardian data keyed by patient_data column names, empty if "Self"
+ */
+function extract_gt1_data($gt1, $d2)
+{
+    // GT1-11: Relationship — if "Self", skip
+    $relationship = mllp_hl7_decode($gt1[11] ?? '');
+    if (strcasecmp($relationship, 'Self') === 0) {
+        return [];
+    }
+
+    // GT1-3: Guarantor Name (Last^First)
+    $name_parts = explode($d2, $gt1[3] ?? '');
+    $last_name  = mllp_hl7_decode($name_parts[0] ?? '');
+    $first_name = mllp_hl7_decode($name_parts[1] ?? '');
+
+    if (empty($last_name) && empty($first_name)) {
+        return [];
+    }
+
+    // GT1-5: Address (Street^^City^State^ZIP)
+    $addr_parts  = explode($d2, $gt1[5] ?? '');
+    $street      = mllp_hl7_decode($addr_parts[0] ?? '');
+    $city        = mllp_hl7_decode($addr_parts[2] ?? '');
+    $state       = mllp_hl7_decode($addr_parts[3] ?? '');
+    $postal_code = mllp_hl7_decode($addr_parts[4] ?? '');
+
+    // GT1-6: Home phone
+    $phone = adt_normalize_phone(mllp_hl7_decode($gt1[6] ?? ''));
+
+    // GT1-7: Business phone
+    $phone_work = adt_normalize_phone(mllp_hl7_decode($gt1[7] ?? ''));
+
+    // GT1-9: Sex
+    $sex_raw = strtoupper(trim($gt1[9] ?? ''));
+    $sex = '';
+    if ($sex_raw === 'M' || $sex_raw === 'MALE') {
+        $sex = 'Male';
+    } elseif ($sex_raw === 'F' || $sex_raw === 'FEMALE') {
+        $sex = 'Female';
+    }
+
+    $guardian_name = trim("$first_name $last_name");
+
+    $data = [];
+    if (!empty($guardian_name)) {
+        $data['guardiansname'] = $guardian_name;
+    }
+    if (!empty($relationship)) {
+        $data['guardianrelationship'] = $relationship;
+        $data['contact_relationship'] = $relationship;
+    }
+    if (!empty($street)) {
+        $data['guardianaddress'] = $street;
+    }
+    if (!empty($city)) {
+        $data['guardiancity'] = $city;
+    }
+    if (!empty($state)) {
+        $data['guardianstate'] = $state;
+    }
+    if (!empty($postal_code)) {
+        $data['guardianpostalcode'] = $postal_code;
+    }
+    if (!empty($phone)) {
+        $data['guardianphone'] = $phone;
+        $data['phone_contact'] = $phone;
+    }
+    if (!empty($phone_work)) {
+        $data['guardianworkphone'] = $phone_work;
+    }
+    if (!empty($sex)) {
+        $data['guardiansex'] = $sex;
+    }
+
+    return $data;
+}
+
+/**
+ * Extract insurance data from an IN1 segment.
+ *
+ * IN1 layout (eCW format):
+ *   IN1-1:  Set ID (1=primary, 2=secondary, 3=tertiary)
+ *   IN1-4:  Insurance company name
+ *   IN1-5:  Company address (Street^Street2^City^State^ZIP)
+ *   IN1-8:  Group number
+ *   IN1-9:  Group name / Plan name
+ *   IN1-12: Plan effective date (YYYYMMDD or MM/DD/YYYY)
+ *   IN1-13: Plan expiration date (YYYYMMDD or MM/DD/YYYY)
+ *   IN1-16: Subscriber name (Last^First^Middle)
+ *   IN1-17: Subscriber relationship to patient
+ *   IN1-18: Subscriber DOB (MM/DD/YYYY or YYYYMMDD)
+ *   IN1-19: Subscriber address (Street^Street2^City^State^ZIP)
+ *   IN1-36: Policy number
+ *   IN1-43: Subscriber sex (M/F)
+ *
+ * @param  array  $in1  IN1 segment fields
+ * @param  string $d2   Component delimiter (^)
+ * @return array        Insurance data with 'set_id', 'company_*', 'subscriber_*', 'policy_number'
+ */
+function extract_in1_insurance($in1, $d2)
+{
+    $set_id = (int)($in1[1] ?? 0);
+    if ($set_id < 1 || $set_id > 3) {
+        return [];
+    }
+
+    // IN1-4: Insurance company name
+    $company_name = mllp_hl7_decode(explode($d2, $in1[4] ?? '')[0]);
+    if (empty($company_name)) {
+        return [];
+    }
+
+    // IN1-5: Company address
+    $co_addr = explode($d2, $in1[5] ?? '');
+    $company_street  = mllp_hl7_decode($co_addr[0] ?? '');
+    $company_street2 = mllp_hl7_decode($co_addr[1] ?? '');
+    $company_city    = mllp_hl7_decode($co_addr[2] ?? '');
+    $company_state   = mllp_hl7_decode($co_addr[3] ?? '');
+    $company_zip     = mllp_hl7_decode($co_addr[4] ?? '');
+
+    // Combine company street lines
+    $company_address = $company_street;
+    if (!empty($company_street2)) {
+        $company_address .= (!empty($company_address) ? ', ' : '') . $company_street2;
+    }
+
+    // IN1-8: Group Number
+    $group_number = mllp_hl7_decode($in1[8] ?? '');
+
+    // IN1-9: Group Name → plan_name
+    $plan_name = mllp_hl7_decode($in1[9] ?? '');
+
+    // IN1-12: Plan Effective Date (YYYYMMDD or MM/DD/YYYY)
+    $eff_date_raw = mllp_hl7_decode($in1[12] ?? '');
+    $effective_date = '';
+    if (!empty($eff_date_raw)) {
+        if (preg_match('#^(\d{2})/(\d{2})/(\d{4})$#', $eff_date_raw, $m)) {
+            $effective_date = $m[3] . '-' . $m[1] . '-' . $m[2];
+        } elseif (strlen($eff_date_raw) >= 8 && ctype_digit(substr($eff_date_raw, 0, 8))) {
+            $effective_date = substr($eff_date_raw, 0, 4) . '-' . substr($eff_date_raw, 4, 2) . '-' . substr($eff_date_raw, 6, 2);
+        }
+    }
+
+    // IN1-13: Plan Expiration Date (YYYYMMDD or MM/DD/YYYY)
+    $exp_date_raw = mllp_hl7_decode($in1[13] ?? '');
+    $effective_date_end = '';
+    if (!empty($exp_date_raw)) {
+        if (preg_match('#^(\d{2})/(\d{2})/(\d{4})$#', $exp_date_raw, $m)) {
+            $effective_date_end = $m[3] . '-' . $m[1] . '-' . $m[2];
+        } elseif (strlen($exp_date_raw) >= 8 && ctype_digit(substr($exp_date_raw, 0, 8))) {
+            $effective_date_end = substr($exp_date_raw, 0, 4) . '-' . substr($exp_date_raw, 4, 2) . '-' . substr($exp_date_raw, 6, 2);
+        }
+    }
+
+    // IN1-16: Subscriber name (Last^First^Middle)
+    $sub_name = explode($d2, $in1[16] ?? '');
+    $subscriber_lname = mllp_hl7_decode($sub_name[0] ?? '');
+    $subscriber_fname = mllp_hl7_decode($sub_name[1] ?? '');
+    $subscriber_mname = mllp_hl7_decode($sub_name[2] ?? '');
+
+    // IN1-17: Subscriber relationship
+    $subscriber_relationship = mllp_hl7_decode($in1[17] ?? '');
+
+    // IN1-18: Subscriber DOB (may be MM/DD/YYYY or YYYYMMDD)
+    $sub_dob_raw = mllp_hl7_decode($in1[18] ?? '');
+    $subscriber_DOB = '';
+    if (!empty($sub_dob_raw)) {
+        if (preg_match('#^(\d{2})/(\d{2})/(\d{4})$#', $sub_dob_raw, $m)) {
+            $subscriber_DOB = $m[3] . '-' . $m[1] . '-' . $m[2];
+        } elseif (strlen($sub_dob_raw) >= 8 && ctype_digit(substr($sub_dob_raw, 0, 8))) {
+            $subscriber_DOB = substr($sub_dob_raw, 0, 4) . '-' . substr($sub_dob_raw, 4, 2) . '-' . substr($sub_dob_raw, 6, 2);
+        }
+    }
+
+    // IN1-19: Subscriber address
+    $sub_addr = explode($d2, $in1[19] ?? '');
+    $subscriber_street      = mllp_hl7_decode($sub_addr[0] ?? '');
+    $subscriber_street2     = mllp_hl7_decode($sub_addr[1] ?? '');
+    $subscriber_city        = mllp_hl7_decode($sub_addr[2] ?? '');
+    $subscriber_state       = mllp_hl7_decode($sub_addr[3] ?? '');
+    $subscriber_postal_code = mllp_hl7_decode($sub_addr[4] ?? '');
+
+    // IN1-36: Policy number
+    $policy_number = mllp_hl7_decode($in1[36] ?? '');
+
+    // IN1-43: Insured's Administrative Sex (M/F)
+    $sub_sex_raw = strtoupper(trim($in1[43] ?? ''));
+    $subscriber_sex = '';
+    if ($sub_sex_raw === 'M' || $sub_sex_raw === 'MALE') {
+        $subscriber_sex = 'Male';
+    } elseif ($sub_sex_raw === 'F' || $sub_sex_raw === 'FEMALE') {
+        $subscriber_sex = 'Female';
+    }
+
+    return [
+        'set_id'                    => $set_id,
+        'company_name'              => $company_name,
+        'company_address'           => $company_address,
+        'company_city'              => $company_city,
+        'company_state'             => $company_state,
+        'company_zip'               => $company_zip,
+        'group_number'              => $group_number,
+        'plan_name'                 => $plan_name,
+        'effective_date'            => $effective_date,
+        'effective_date_end'        => $effective_date_end,
+        'subscriber_lname'          => $subscriber_lname,
+        'subscriber_mname'          => $subscriber_mname,
+        'subscriber_fname'          => $subscriber_fname,
+        'subscriber_relationship'   => $subscriber_relationship,
+        'subscriber_DOB'            => $subscriber_DOB,
+        'subscriber_street'         => $subscriber_street,
+        'subscriber_street_line_2'  => $subscriber_street2,
+        'subscriber_city'           => $subscriber_city,
+        'subscriber_state'          => $subscriber_state,
+        'subscriber_postal_code'    => $subscriber_postal_code,
+        'subscriber_sex'            => $subscriber_sex,
+        'policy_number'             => $policy_number,
+    ];
+}
+
+/**
+ * Store parsed IN1 insurance data for a patient.
+ *
+ * Looks up or creates the insurance company, then creates or updates the
+ * insurance_data record using OpenEMR's built-in functions from patient.inc.php.
+ *
+ * @param  int   $pid       Patient PID
+ * @param  array $ins_data  Insurance data from extract_in1_insurance()
+ */
+function store_hl7_insurance($pid, $ins_data)
+{
+    require_once($GLOBALS['srcdir'] . '/patient.inc.php');
+
+    // Map set ID → type string
+    $type_map = [1 => 'primary', 2 => 'secondary', 3 => 'tertiary'];
+    $type = $type_map[$ins_data['set_id']] ?? 'primary';
+
+    // Look up insurance company by name (case-insensitive)
+    $company_id = 0;
+    $co_row = sqlQuery(
+        "SELECT id FROM insurance_companies WHERE name LIKE ? LIMIT 1",
+        [$ins_data['company_name']]
+    );
+    if (!empty($co_row['id'])) {
+        $company_id = (int)$co_row['id'];
+    } else {
+        // Create new insurance company
+        $company_id = sqlInsert(
+            "INSERT INTO insurance_companies SET name = ?, attn = '', cms_id = '', " .
+            "ins_type_code = 0, x12_receiver_id = '', x12_default_partner_id = 0, " .
+            "inactive = 0",
+            [$ins_data['company_name']]
+        );
+
+        // Store company address if available
+        if (!empty($ins_data['company_address']) || !empty($ins_data['company_city'])) {
+            // Insurance company addresses are stored in the addresses table
+            // Use a direct insert to keep it simple for the HL7 flow
+            sqlStatement(
+                "INSERT INTO addresses SET " .
+                "line1 = ?, city = ?, state = ?, zip = ?, " .
+                "foreign_id = ?",
+                [
+                    $ins_data['company_address'],
+                    $ins_data['company_city'],
+                    $ins_data['company_state'],
+                    $ins_data['company_zip'],
+                    $company_id,
+                ]
+            );
+        }
+    }
+
+    // Check for existing insurance record
+    $existing = sqlQuery(
+        "SELECT id FROM insurance_data WHERE pid = ? AND type = ? ORDER BY date DESC LIMIT 1",
+        [$pid, $type]
+    );
+
+    if (!empty($existing['id'])) {
+        // Update existing insurance record
+        $update_fields = [
+            'provider'                  => $company_id,
+            'policy_number'             => $ins_data['policy_number'],
+            'group_number'              => $ins_data['group_number'],
+            'plan_name'                 => $ins_data['plan_name'],
+            'subscriber_lname'          => $ins_data['subscriber_lname'],
+            'subscriber_mname'          => $ins_data['subscriber_mname'],
+            'subscriber_fname'          => $ins_data['subscriber_fname'],
+            'subscriber_relationship'   => $ins_data['subscriber_relationship'],
+            'subscriber_street'         => $ins_data['subscriber_street'],
+            'subscriber_street_line_2'  => $ins_data['subscriber_street_line_2'],
+            'subscriber_city'           => $ins_data['subscriber_city'],
+            'subscriber_state'          => $ins_data['subscriber_state'],
+            'subscriber_postal_code'    => $ins_data['subscriber_postal_code'],
+            'subscriber_sex'            => $ins_data['subscriber_sex'],
+        ];
+        if (!empty($ins_data['subscriber_DOB'])) {
+            $update_fields['subscriber_DOB'] = $ins_data['subscriber_DOB'];
+        }
+        if (!empty($ins_data['effective_date'])) {
+            $update_fields['date'] = $ins_data['effective_date'];
+        }
+        if (!empty($ins_data['effective_date_end'])) {
+            $update_fields['date_end'] = $ins_data['effective_date_end'];
+        }
+        // Remove empty values to avoid overwriting existing data with blanks
+        $update_fields = array_filter($update_fields, function ($v) {
+            return $v !== '' && $v !== null;
+        });
+        updateInsuranceData($existing['id'], $update_fields);
+    } else {
+        // Create new insurance record
+        newInsuranceData(
+            $pid,
+            $type,
+            $company_id,
+            $ins_data['policy_number'],
+            $ins_data['group_number'],
+            $ins_data['plan_name'],
+            $ins_data['subscriber_lname'],
+            $ins_data['subscriber_mname'],
+            $ins_data['subscriber_fname'],
+            $ins_data['subscriber_relationship'],
+            '',  // subscriber_ss
+            !empty($ins_data['subscriber_DOB']) ? $ins_data['subscriber_DOB'] : null,
+            $ins_data['subscriber_street'],
+            $ins_data['subscriber_postal_code'],
+            $ins_data['subscriber_city'],
+            $ins_data['subscriber_state'],
+            '',  // subscriber_country
+            '',  // subscriber_phone
+            '',  // subscriber_employer
+            '',  // subscriber_employer_street
+            '',  // subscriber_employer_city
+            '',  // subscriber_employer_postal_code
+            '',  // subscriber_employer_state
+            '',  // subscriber_employer_country
+            '',  // copay
+            $ins_data['subscriber_sex'],
+            !empty($ins_data['effective_date']) ? $ins_data['effective_date'] : null,
+            'TRUE', // accept_assignment
+            '',  // policy_type
+            !empty($ins_data['effective_date_end']) ? $ins_data['effective_date_end'] : null
+        );
+    }
+
+    EventAuditLogger::instance()->newEvent(
+        "mllp_adt_receive",
+        "system",
+        "",
+        1,
+        "ADT IN1 processed - $type insurance for PID: $pid, company: {$ins_data['company_name']}" .
+        (!empty($ins_data['policy_number']) ? ", policy: {$ins_data['policy_number']}" : "")
+    );
+}
+
+/**
+ * Extract primary care provider from a PD1 segment.
+ *
+ * PD1 layout (eCW format):
+ *   PD1-4: Primary Care Provider (NPI^Last^First^MI^Prefix^Suffix^Degree)
+ *
+ * Looks up the provider by NPI in the users table and returns the internal
+ * provider ID for storing in patient_data.providerID.
+ *
+ * @param  array  $pd1  PD1 segment fields
+ * @param  string $d2   Component delimiter (^)
+ * @return array        ['providerID' => int] or empty array if no match
+ */
+function extract_pd1_data($pd1, $d2)
+{
+    // PD1-4: Primary Care Provider Name & ID (NPI^Last^First^MI^Prefix^Suffix^Degree)
+    $prov_parts = explode($d2, $pd1[4] ?? '');
+    $prov_npi = trim($prov_parts[0] ?? '');
+
+    if (empty($prov_npi)) {
+        return [];
+    }
+
+    // Look up provider by NPI in users table
+    $provrow = sqlQuery(
+        "SELECT id FROM users WHERE npi = ? AND active = 1 LIMIT 1",
+        [$prov_npi]
+    );
+
+    if (!empty($provrow['id'])) {
+        return ['providerID' => (int)$provrow['id']];
+    }
+
+    // Provider not found — log for reference but don't fail
+    $prov_name = trim(($prov_parts[2] ?? '') . ' ' . ($prov_parts[1] ?? ''));
+    EventAuditLogger::instance()->newEvent(
+        "mllp_adt_receive",
+        "system",
+        "",
+        0,
+        "ADT PD1 - Provider NPI $prov_npi ($prov_name) not found in users table"
+    );
+
+    return [];
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

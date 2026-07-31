@@ -143,6 +143,20 @@ function adt_push_on_patient_updated(PatientUpdatedEvent $event): void
 
     $logger = new SystemLogger();
 
+    // Guard: Only send A08 if eCW has confirmed this patient with their account number.
+    // If pubpid is empty or equals pid (fallback), the reflex ADT from eCW hasn't arrived
+    // yet. Sending A08 with an unconfirmed PID-2 causes eCW to create a duplicate patient
+    // instead of updating the existing one.
+    $pdrow = sqlQuery("SELECT pubpid FROM patient_data WHERE pid = ?", [$pid]);
+    $pubpid = trim($pdrow['pubpid'] ?? '');
+    if (empty($pubpid) || $pubpid === (string)$pid) {
+        $logger->debug(
+            "ADT push: skipping A08 — eCW account number not yet confirmed (pubpid not set by reflex)",
+            ['pid' => $pid, 'pubpid' => $pubpid]
+        );
+        return;
+    }
+
     try {
         // Ensure $webserver_root is set (needed by gen_hl7_order.inc.php)
         global $webserver_root;
