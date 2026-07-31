@@ -14,6 +14,7 @@
  */
 
 use OpenEMR\Common\Logging\EventAuditLogger;
+use OpenEMR\Common\Logging\SystemLogger;
 use OpenEMR\Common\Uuid\UuidRegistry;
 
 /**
@@ -274,9 +275,16 @@ function receive_hl7_adt($hl7)
             // IN1 → Insurance (supports multiple: primary/secondary/tertiary)
             if (!empty($segments['IN1'])) {
                 foreach ($segments['IN1'] as $in1_seg) {
-                    $ins = extract_in1_insurance($in1_seg, $d2);
-                    if (!empty($ins)) {
-                        store_hl7_insurance($patient_pid, $ins);
+                    try {
+                        $ins = extract_in1_insurance($in1_seg, $d2);
+                        if (!empty($ins)) {
+                            store_hl7_insurance($patient_pid, $ins);
+                        }
+                    } catch (\Throwable $e) {
+                        (new SystemLogger())->errorLogCaller(
+                            "ADT IN1 processing error: " . $e->getMessage(),
+                            ['pid' => $patient_pid, 'set_id' => $in1_seg[1] ?? '?']
+                        );
                     }
                 }
             }
@@ -384,6 +392,7 @@ function extract_pid_demographics($pid, $d2)
 
     // PID-10: Race
     $race = mllp_hl7_decode(explode($d2, $pid[10] ?? '')[0]);
+    $race = ensureListOption('race', $race);
 
     // PID-11: Address (street^street2^city^state^zip)
     $addr_parts = explode($d2, $pid[11] ?? '');
@@ -422,6 +431,7 @@ function extract_pid_demographics($pid, $d2)
 
     // PID-15: Primary Language
     $language = mllp_hl7_decode($pid[15] ?? '');
+    $language = ensureListOption('language', $language);
 
     // PID-16: Marital Status (maps to patient_data.status)
     // eCW sends HL7 codes (M, S, D, W, L, T) or full text (Married, Single, etc.)
@@ -440,6 +450,7 @@ function extract_pid_demographics($pid, $d2)
             'p' => 'domestic partner', // HL7: Domestic Partner alternate
         ];
         $marital_status = $marital_map[$marital_raw] ?? $marital_raw;
+        $marital_status = ensureListOption('marital', $marital_status);
     }
 
     // PID-19: SSN (may arrive as digits-only "123456789" or with dashes "123-45-6789")
@@ -448,6 +459,7 @@ function extract_pid_demographics($pid, $d2)
 
     // PID-22: Ethnicity
     $ethnicity = mllp_hl7_decode(explode($d2, $pid[22] ?? '')[0]);
+    $ethnicity = ensureListOption('ethnicity', $ethnicity);
 
     // PID-29: Patient Death Date/Time (YYYYMMDD or YYYYMMDDHHmmss)
     $deceased_date_raw = $pid[29] ?? '';
@@ -471,6 +483,7 @@ function extract_pid_demographics($pid, $d2)
     if (empty($sexual_orientation)) {
         $sexual_orientation = mllp_hl7_decode($pid40_parts[0] ?? '');
     }
+    $sexual_orientation = ensureListOption('sexual_orientation', $sexual_orientation);
 
     // PID-41: Gender Identity (code^description — store description if present)
     $pid41_parts = explode($d2, $pid[41] ?? '');
@@ -478,6 +491,7 @@ function extract_pid_demographics($pid, $d2)
     if (empty($gender_identity)) {
         $gender_identity = mllp_hl7_decode($pid41_parts[0] ?? '');
     }
+    $gender_identity = ensureListOption('gender_identity', $gender_identity);
 
     return [
         'ext_pid'       => $ext_pid,
@@ -547,6 +561,211 @@ function adt_normalize_ssn($ss)
         return substr($digits, 0, 3) . '-' . substr($digits, 3, 2) . '-' . substr($digits, 5, 4);
     }
     return $ss;
+}
+
+/**
+ * Ensure a value exists in the list_options table for a given list.
+ *
+ * Lookup priority:
+ *   1. Exact option_id match
+ *   2. Case-insensitive option_id match
+ *   3. Case-insensitive title match (returns the existing option_id)
+ *   4. Not found → auto-INSERT with sanitized option_id and original title
+ *
+ * @param  string $list_id  The list identifier (e.g. 'race', 'ethnicity')
+ * @param  string $value    The raw value from HL7
+ * @return string           The option_id to store in patient_data
+ */
+function ensureListOption($list_id, $value)
+{
+    $value = trim($value);
+    if ($value === '') {
+        return '';
+    }
+
+    // 1. Exact option_id match
+    $row = sqlQuery(
+        "SELECT option_id FROM list_options WHERE list_id = ? AND option_id = ? LIMIT 1",
+        [$list_id, $value]
+    );
+    if (!empty($row['option_id'])) {
+        return $row['option_id'];
+    }
+
+    // 2. Case-insensitive option_id match
+    $row = sqlQuery(
+        "SELECT option_id FROM list_options WHERE list_id = ? AND LOWER(option_id) = LOWER(?) LIMIT 1",
+        [$list_id, $value]
+    );
+    if (!empty($row['option_id'])) {
+        return $row['option_id'];
+    }
+
+    // 3. Case-insensitive title match
+    $row = sqlQuery(
+        "SELECT option_id FROM list_options WHERE list_id = ? AND LOWER(title) = LOWER(?) LIMIT 1",
+        [$list_id, $value]
+    );
+    if (!empty($row['option_id'])) {
+        return $row['option_id'];
+    }
+
+    // 4. Not found — auto-create
+    $option_id = strtolower(preg_replace('/[^a-zA-Z0-9]/', '_', $value));
+    $option_id = substr($option_id, 0, 100);
+
+    // Check for option_id collision (different list or prior sanitization clash)
+    $collision = sqlQuery(
+        "SELECT option_id FROM list_options WHERE list_id = ? AND option_id = ? LIMIT 1",
+        [$list_id, $option_id]
+    );
+    if (!empty($collision['option_id'])) {
+        $option_id = substr($option_id, 0, 92) . '_' . substr(md5($value), 0, 7);
+    }
+
+    // Get next sequence number
+    $seqRow = sqlQuery(
+        "SELECT MAX(seq) AS max_seq FROM list_options WHERE list_id = ?",
+        [$list_id]
+    );
+    $seq = ((int)($seqRow['max_seq'] ?? 0)) + 10;
+
+    sqlStatement(
+        "INSERT INTO list_options (list_id, option_id, title, seq, activity) VALUES (?, ?, ?, ?, 1)",
+        [$list_id, $option_id, $value, $seq]
+    );
+
+    EventAuditLogger::instance()->newEvent(
+        "mllp_auto_create",
+        "system",
+        "",
+        1,
+        "Auto-created list option: list_id='$list_id', option_id='$option_id', title='$value'"
+    );
+
+    return $option_id;
+}
+
+/**
+ * Ensure a provider exists in the users table, creating if necessary.
+ *
+ * Lookup priority:
+ *   1. NPI match (active users only)
+ *   2. Case-insensitive name match (lname exact + fname LIKE prefix)
+ *   3. Not found → auto-INSERT with NPI, name, authorized=1, active=1
+ *
+ * @param  string $npi    Provider NPI (may be empty)
+ * @param  string $lname  Last name (may be empty)
+ * @param  string $fname  First name (may be empty)
+ * @param  string $mname  Middle name (optional)
+ * @return int            The users.id, or 0 if no identifying info provided
+ */
+function ensureProviderExists($npi, $lname = '', $fname = '', $mname = '')
+{
+    $npi = trim($npi);
+    $lname = trim($lname);
+    $fname = trim($fname);
+    $mname = trim($mname);
+
+    if (empty($npi) && empty($lname)) {
+        return 0;
+    }
+
+    // 1. NPI lookup
+    if (!empty($npi)) {
+        $row = sqlQuery(
+            "SELECT id FROM users WHERE npi = ? AND active = 1 LIMIT 1",
+            [$npi]
+        );
+        if (!empty($row['id'])) {
+            return (int)$row['id'];
+        }
+    }
+
+    // 2. Name lookup (case-insensitive)
+    if (!empty($lname)) {
+        $row = [];
+        if (!empty($fname)) {
+            $row = sqlQuery(
+                "SELECT id FROM users WHERE LOWER(lname) = LOWER(?) AND LOWER(fname) LIKE LOWER(?) AND active = 1 LIMIT 1",
+                [$lname, $fname . '%']
+            );
+        }
+        if (empty($row['id'])) {
+            $row = sqlQuery(
+                "SELECT id FROM users WHERE LOWER(lname) = LOWER(?) AND active = 1 LIMIT 1",
+                [$lname]
+            );
+        }
+        if (!empty($row['id'])) {
+            return (int)$row['id'];
+        }
+    }
+
+    // 3. Not found — auto-create
+    $uuid = (new UuidRegistry(['table_name' => 'users']))->createUuid();
+    $info = "Auto-created from HL7 on " . date('Y-m-d');
+
+    $new_id = sqlInsert(
+        "INSERT INTO users SET uuid = ?, fname = ?, lname = ?, mname = ?, npi = ?, " .
+        "authorized = 1, active = 1, calendar = 1, info = ?",
+        [$uuid, $fname, $lname, $mname, $npi, $info]
+    );
+
+    $prov_display = trim("$fname $lname");
+    EventAuditLogger::instance()->newEvent(
+        "mllp_auto_create",
+        "system",
+        "",
+        1,
+        "Auto-created provider: id=$new_id, name='$prov_display'" .
+        (!empty($npi) ? ", npi=$npi" : "")
+    );
+
+    return (int)$new_id;
+}
+
+/**
+ * Ensure a facility exists in the facility table, creating if necessary.
+ *
+ * @param  string $name  Facility name from HL7
+ * @return int           The facility.id, or 0 if name is empty
+ */
+function ensureFacilityExists($name)
+{
+    $name = trim($name);
+    if (empty($name)) {
+        return 0;
+    }
+
+    // Lookup by name (case-insensitive)
+    $row = sqlQuery(
+        "SELECT id FROM facility WHERE LOWER(name) = LOWER(?) LIMIT 1",
+        [$name]
+    );
+    if (!empty($row['id'])) {
+        return (int)$row['id'];
+    }
+
+    // Not found — auto-create
+    $uuid = (new UuidRegistry(['table_name' => 'facility']))->createUuid();
+    $info = "Auto-created from HL7 on " . date('Y-m-d');
+
+    $new_id = sqlInsert(
+        "INSERT INTO facility SET uuid = ?, name = ?, service_location = 1, " .
+        "billing_location = 0, info = ?",
+        [$uuid, $name, $info]
+    );
+
+    EventAuditLogger::instance()->newEvent(
+        "mllp_auto_create",
+        "system",
+        "",
+        1,
+        "Auto-created facility: id=$new_id, name='$name'"
+    );
+
+    return (int)$new_id;
 }
 
 /**
@@ -880,7 +1099,21 @@ function extract_in1_insurance($in1, $d2)
     $subscriber_mname = mllp_hl7_decode($sub_name[2] ?? '');
 
     // IN1-17: Subscriber relationship
-    $subscriber_relationship = mllp_hl7_decode($in1[17] ?? '');
+    // eCW sends text values ("Self", "Spouse", etc.) but OpenEMR's sub_relation
+    // list expects lowercase option_ids: "self", "spouse", "child", "other".
+    $sub_rel_raw = strtolower(trim(mllp_hl7_decode($in1[17] ?? '')));
+    $relationship_map = [
+        'self'    => 'self',
+        'spouse'  => 'spouse',
+        'child'   => 'child',
+        'mother'  => 'other',
+        'father'  => 'other',
+        'parent'  => 'other',
+        'sibling' => 'other',
+        'other'   => 'other',
+        ''        => '',
+    ];
+    $subscriber_relationship = $relationship_map[$sub_rel_raw] ?? 'other';
 
     // IN1-18: Subscriber DOB (may be MM/DD/YYYY or YYYYMMDD)
     $sub_dob_raw = mllp_hl7_decode($in1[18] ?? '');
@@ -900,6 +1133,24 @@ function extract_in1_insurance($in1, $d2)
     $subscriber_city        = mllp_hl7_decode($sub_addr[2] ?? '');
     $subscriber_state       = mllp_hl7_decode($sub_addr[3] ?? '');
     $subscriber_postal_code = mllp_hl7_decode($sub_addr[4] ?? '');
+
+    // IN1-15: Plan Type (CI=Commercial, MB=Medicare Part B, MC=Medicaid, etc.)
+    $plan_type_raw = strtoupper(trim($in1[15] ?? ''));
+    $policy_type_map = [
+        'CI' => 'commercial',
+        'HM' => 'hmo',
+        'PP' => 'ppo',
+        'MB' => 'medicare',
+        'MA' => 'medicare',
+        'MC' => 'medicaid',
+        'CH' => 'champus',
+        'VA' => 'va',
+        'WC' => 'workers_comp',
+        'OF' => 'other_feca',
+        'TV' => 'feca',
+        'SP' => '',
+    ];
+    $policy_type = $policy_type_map[$plan_type_raw] ?? '';
 
     // IN1-36: Policy number
     $policy_number = mllp_hl7_decode($in1[36] ?? '');
@@ -936,6 +1187,7 @@ function extract_in1_insurance($in1, $d2)
         'subscriber_postal_code'    => $subscriber_postal_code,
         'subscriber_sex'            => $subscriber_sex,
         'policy_number'             => $policy_number,
+        'policy_type'               => $policy_type,
     ];
 }
 
@@ -1015,6 +1267,7 @@ function store_hl7_insurance($pid, $ins_data)
             'subscriber_state'          => $ins_data['subscriber_state'],
             'subscriber_postal_code'    => $ins_data['subscriber_postal_code'],
             'subscriber_sex'            => $ins_data['subscriber_sex'],
+            'policy_type'               => $ins_data['policy_type'],
         ];
         if (!empty($ins_data['subscriber_DOB'])) {
             $update_fields['subscriber_DOB'] = $ins_data['subscriber_DOB'];
@@ -1061,9 +1314,19 @@ function store_hl7_insurance($pid, $ins_data)
             $ins_data['subscriber_sex'],
             !empty($ins_data['effective_date']) ? $ins_data['effective_date'] : null,
             'TRUE', // accept_assignment
-            '',  // policy_type
+            $ins_data['policy_type'] ?? '',
             !empty($ins_data['effective_date_end']) ? $ins_data['effective_date_end'] : null
         );
+
+        // newInsuranceData() doesn't have a param for subscriber_street_line_2,
+        // so update it with a direct SQL UPDATE on the just-inserted record.
+        if (!empty($ins_data['subscriber_street_line_2'])) {
+            sqlStatement(
+                "UPDATE insurance_data SET subscriber_street_line_2 = ? " .
+                "WHERE pid = ? AND type = ? ORDER BY date DESC LIMIT 1",
+                [$ins_data['subscriber_street_line_2'], $pid, $type]
+            );
+        }
     }
 
     EventAuditLogger::instance()->newEvent(
@@ -1093,31 +1356,15 @@ function extract_pd1_data($pd1, $d2)
 {
     // PD1-4: Primary Care Provider Name & ID (NPI^Last^First^MI^Prefix^Suffix^Degree)
     $prov_parts = explode($d2, $pd1[4] ?? '');
-    $prov_npi = trim($prov_parts[0] ?? '');
+    $prov_npi   = trim($prov_parts[0] ?? '');
+    $prov_lname = trim($prov_parts[1] ?? '');
+    $prov_fname = trim($prov_parts[2] ?? '');
+    $prov_mname = trim($prov_parts[3] ?? '');
 
-    if (empty($prov_npi)) {
-        return [];
+    $provrow_id = ensureProviderExists($prov_npi, $prov_lname, $prov_fname, $prov_mname);
+    if ($provrow_id > 0) {
+        return ['providerID' => $provrow_id];
     }
-
-    // Look up provider by NPI in users table
-    $provrow = sqlQuery(
-        "SELECT id FROM users WHERE npi = ? AND active = 1 LIMIT 1",
-        [$prov_npi]
-    );
-
-    if (!empty($provrow['id'])) {
-        return ['providerID' => (int)$provrow['id']];
-    }
-
-    // Provider not found — log for reference but don't fail
-    $prov_name = trim(($prov_parts[2] ?? '') . ' ' . ($prov_parts[1] ?? ''));
-    EventAuditLogger::instance()->newEvent(
-        "mllp_adt_receive",
-        "system",
-        "",
-        0,
-        "ADT PD1 - Provider NPI $prov_npi ($prov_name) not found in users table"
-    );
 
     return [];
 }
@@ -1311,7 +1558,6 @@ function receive_hl7_siu($hl7)
 
         // Match provider: AIG-3 (NPI^name), then AIP-3 (NPI^lname^fname), then PV1-7 (NPI^lname^fname).
         // eCW often sends an empty NPI component (^Buys^Philip), so fall back to name matching.
-        $provider_id = 0;
         $prov_npi    = '';
         $prov_lname  = '';
         $prov_fname  = '';
@@ -1337,31 +1583,7 @@ function receive_hl7_siu($hl7)
             $prov_fname = trim($pv1_prov[2] ?? '');
         }
 
-        if (!empty($prov_npi)) {
-            $provrow = sqlQuery("SELECT id FROM users WHERE npi = ? AND active = 1 LIMIT 1", [$prov_npi]);
-            if (!empty($provrow['id'])) {
-                $provider_id = (int)$provrow['id'];
-            }
-        }
-        if ($provider_id === 0 && !empty($prov_lname)) {
-            $provrow = [];
-            if (!empty($prov_fname)) {
-                // Use LIKE so "Philip" matches "Philip W" (eCW may omit middle initial)
-                $provrow = sqlQuery(
-                    "SELECT id FROM users WHERE LOWER(lname) = LOWER(?) AND LOWER(fname) LIKE LOWER(?) AND active = 1 LIMIT 1",
-                    [$prov_lname, $prov_fname . '%']
-                );
-            }
-            if (empty($provrow['id'])) {
-                $provrow = sqlQuery(
-                    "SELECT id FROM users WHERE LOWER(lname) = LOWER(?) AND active = 1 LIMIT 1",
-                    [$prov_lname]
-                );
-            }
-            if (!empty($provrow['id'])) {
-                $provider_id = (int)$provrow['id'];
-            }
-        }
+        $provider_id = ensureProviderExists($prov_npi, $prov_lname, $prov_fname);
 
         // Match facility from AIL-3 or PV1-3: format is "id^name" — match by name in facility table.
         $facility_id   = 0;
@@ -1375,15 +1597,10 @@ function receive_hl7_siu($hl7)
             $facility_name = trim($pv1_loc[1] ?? '');
         }
         if (!empty($facility_name)) {
-            $facrow = sqlQuery(
-                "SELECT id FROM facility WHERE LOWER(name) = LOWER(?) LIMIT 1",
-                [$facility_name]
-            );
-            if (!empty($facrow['id'])) {
-                $facility_id = (int)$facrow['id'];
-            }
+            $facility_id = ensureFacilityExists($facility_name);
         }
         if ($facility_id === 0) {
+            // Fall back to default facility if no name was provided at all
             $defFac      = sqlQuery("SELECT id FROM facility ORDER BY billing_location DESC, id ASC LIMIT 1");
             $facility_id = (int)($defFac['id'] ?? 1);
         }
@@ -1717,13 +1934,10 @@ function receive_hl7_dft($hl7)
         if (!empty($segments['PV1'])) {
             $pv1 = $segments['PV1'][0];
             $prov_parts = explode($d2, $pv1[7] ?? '');
-            $prov_npi = $prov_parts[0] ?? '';
-            if (!empty($prov_npi)) {
-                $provrow = sqlQuery("SELECT id FROM users WHERE npi = ?", [$prov_npi]);
-                if (!empty($provrow['id'])) {
-                    $provider_id = (int)$provrow['id'];
-                }
-            }
+            $prov_npi   = trim($prov_parts[0] ?? '');
+            $prov_lname = trim($prov_parts[1] ?? '');
+            $prov_fname = trim($prov_parts[2] ?? '');
+            $provider_id = ensureProviderExists($prov_npi, $prov_lname, $prov_fname);
         }
 
         // Find or create encounter
