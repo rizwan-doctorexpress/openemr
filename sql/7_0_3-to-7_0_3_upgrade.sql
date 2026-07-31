@@ -443,8 +443,12 @@ WHERE NOT EXISTS (
 SET @adt_body = CONCAT(
   'MSH|^~\\&|{pp.send_app_id}|{pp.send_fac_id}|{pp.recv_app_id}|{pp.recv_fac_id}|{sys.timestamp}||ADT^{event.type}|{sys.msgid}|{pp.DorP}|2.4', CHAR(13),
   'EVN|{event.type}|{sys.timestamp}', CHAR(13),
-  'PID|1|{patient.pubpid}|{patient.pid}|{patient.alt_id}|{patient.lname}^{patient.fname}^{patient.mname}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status}|||{patient.ss_raw}|||{patient.ethnicity}', CHAR(13),
-  'PV1|1||||||{provider.att_full}|{provider.ref_full}||'
+  'PID|1|{patient.pubpid}|{patient.pid}|{patient.alt_id}|{patient.lname}^{patient.fname}^{patient.mname}^{patient.suffix}^{patient.title}||{patient.dob}|{patient.sex}||{patient.race}|{patient.street}^{patient.street_line_2}^{patient.city}^{patient.state}^{patient.zip}||{patient.phone_email}|{patient.phone_biz_raw}|{patient.language}|{patient.marital_status_cap}|||{patient.ss_raw}|||{patient.ethnicity}||||||||{patient.deceased_date}|{patient.death_indicator}', CHAR(13),
+  '{adt.pd1_segment}',
+  'PV1|1||||||{provider.att_full}|{provider.ref_full}||', CHAR(13),
+  '{adt.gt1_segment}',
+  '{adt.nk1_segment}',
+  '{adt.in1_segments}'
 );
 
 -- Update all existing active ADT templates

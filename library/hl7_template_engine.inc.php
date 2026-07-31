@@ -289,6 +289,12 @@ function get_placeholder_reference()
             '{patient.death_indicator}' => 'Death Indicator (Y or empty)',
             '{patient.marital_status_cap}' => 'Marital Status (Capitalized for eCW)',
         ),
+        'ADT Segments (Pre-built)' => array(
+            '{adt.pd1_segment}'  => 'PD1 segment with primary care provider (or empty)',
+            '{adt.gt1_segment}'  => 'GT1 segment with self-guarantor data',
+            '{adt.nk1_segment}'  => 'NK1 segment with guardian data (or empty)',
+            '{adt.in1_segments}' => 'IN1 segment(s) for all active insurance (or empty)',
+        ),
         'Provider Data (MDM/SIU/DFT)' => array(
             '{provider.npi}'   => 'NPI Number',
             '{provider.fname}' => 'First Name',
@@ -458,6 +464,100 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
     // PID-2 / PID-4: eCW account number (pubpid, or pid before eCW syncs back)
     $pid2 = $pdrow['pubpid'] ?: $pdrow['pid'];
 
+    // ---- Pre-built segments for template use ----
+    $d1 = '|';
+    $d2 = '^';
+    $d0 = "\r";
+
+    // PD1 segment (only if provider assigned)
+    $pd1Segment = '';
+    if (!empty($attFull)) {
+        $pd1Segment = "PD1{$d1}{$d1}{$d1}{$d1}{$attFull}{$d0}";
+    }
+
+    // GT1 segment (patient as self-guarantor)
+    $gt1Segment = "GT1{$d1}1{$d1}{$d1}" .
+        hl7Text($pdrow['lname'] ?? '') . $d2 . hl7Text($pdrow['fname'] ?? '') . $d2 . hl7Text($pdrow['mname'] ?? '') .
+        "{$d1}{$d1}" .
+        hl7Text($pdrow['street'] ?? '') . $d2 . $d2 . hl7Text($pdrow['city'] ?? '') . $d2 . hl7Text($pdrow['state'] ?? '') . $d2 . hl7Zip($pdrow['postal_code'] ?? '') .
+        $d1 . (function_exists('hl7PhoneDigits') ? hl7PhoneDigits($pdrow['phone_home'] ?? '') : $phoneHomeRaw) .
+        $d1 . (function_exists('hl7PhoneDigits') ? hl7PhoneDigits($pdrow['phone_biz'] ?? '') : $phoneBizRaw) .
+        $d1 . hl7Date($pdrow['DOB'] ?? '') .
+        $d1 . hl7Sex($pdrow['sex'] ?? '') .
+        "{$d1}{$d1}Self{$d1}{$d0}";
+
+    // NK1 segment (only if guardian data exists)
+    $nk1Segment = '';
+    $guardianName = trim($pdrow['guardiansname'] ?? '');
+    if (!empty($guardianName)) {
+        $nameParts = explode(' ', $guardianName, 2);
+        if (count($nameParts) === 2) {
+            $nk1Fname = $nameParts[0];
+            $nk1Lname = $nameParts[1];
+        } else {
+            $nk1Lname = $nameParts[0];
+            $nk1Fname = '';
+        }
+        $nk1Segment = "NK1{$d1}1{$d1}" .
+            hl7Text($nk1Lname) . $d2 . hl7Text($nk1Fname) .
+            $d1 . hl7Text($pdrow['guardianrelationship'] ?? '') .
+            $d1 . hl7Text($pdrow['guardianaddress'] ?? '') . $d2 . $d2 .
+                hl7Text($pdrow['guardiancity'] ?? '') . $d2 .
+                hl7Text($pdrow['guardianstate'] ?? '') . $d2 .
+                hl7Zip($pdrow['guardianpostalcode'] ?? '') .
+            $d1 . (function_exists('hl7PhoneDigits') ? hl7PhoneDigits($pdrow['guardianphone'] ?? '') : '') .
+            $d1 . (function_exists('hl7PhoneDigits') ? hl7PhoneDigits($pdrow['guardianworkphone'] ?? '') : '') .
+            str_repeat($d1, 8) .
+            $d1 . hl7Sex($pdrow['guardiansex'] ?? '') .
+            "{$d1}{$d0}";
+    }
+
+    // IN1 segments (repeating — primary/secondary/tertiary)
+    $in1Segments = '';
+    $pidVal = $pdrow['pid'] ?? 0;
+    if (!empty($pidVal) && function_exists('loadPayerInfo')) {
+        $payers = loadPayerInfo($pidVal);
+        $setid = 0;
+        foreach ($payers as $payer) {
+            if (empty($payer['data']['provider'])) {
+                continue;
+            }
+            $payerObj = $payer['object'];
+            $payerAddr = $payerObj->get_address();
+            $in1Segments .= "IN1" .
+                $d1 . ++$setid .
+                $d1 .
+                $d1 . hl7Text($payer['company']['id']) .
+                $d1 . hl7Text($payer['company']['name']) .
+                $d1 . hl7Text($payerAddr->get_line1()) .
+                    $d2 . $d2 . hl7Text($payerAddr->get_city()) .
+                    $d2 . hl7Text($payerAddr->get_state()) .
+                    $d2 . hl7Zip($payerAddr->get_zip()) .
+                $d1 .
+                $d1 . hl7Phone($payerObj->get_phone()) .
+                $d1 . hl7Text($payer['data']['group_number'] ?? '') .
+                $d1 . hl7Text($payer['data']['plan_name'] ?? '') .
+                $d1 . $d1 .
+                $d1 . hl7Date($payer['data']['date'] ?? '') .
+                $d1 . hl7Date($payer['data']['date_end'] ?? '') .
+                $d1 . $d1 .
+                $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .
+                    $d2 . hl7Text($payer['data']['subscriber_fname'] ?? '') .
+                    $d2 . hl7Text($payer['data']['subscriber_mname'] ?? '') .
+                $d1 . hl7Relation($payer['data']['subscriber_relationship'] ?? '') .
+                $d1 . hl7Date($payer['data']['subscriber_DOB'] ?? '') .
+                $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') .
+                    $d2 . $d2 . hl7Text($payer['data']['subscriber_city'] ?? '') .
+                    $d2 . hl7Text($payer['data']['subscriber_state'] ?? '') .
+                    $d2 . hl7Zip($payer['data']['subscriber_postal_code'] ?? '') .
+                str_repeat($d1, 16) .
+                $d1 . hl7Text($payer['data']['policy_number'] ?? '') .
+                str_repeat($d1, 6) .
+                $d1 . hl7Sex($payer['data']['subscriber_sex'] ?? '') .
+                $d0;
+        }
+    }
+
     return array(
         // Patient
         // PID-3 (EXT MRN): OpenEMR pid — always required for all event types
@@ -494,6 +594,12 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
         '{patient.deceased_date}'  => hl7Date($pdrow['deceased_date'] ?? ''),
         '{patient.death_indicator}' => !empty($pdrow['deceased_date']) ? 'Y' : '',
         '{patient.marital_status_cap}' => ucwords($pdrow['status'] ?? ''),
+
+        // Pre-built segments (include segment terminator, empty if not applicable)
+        '{adt.pd1_segment}'  => $pd1Segment,
+        '{adt.gt1_segment}'  => $gt1Segment,
+        '{adt.nk1_segment}'  => $nk1Segment,
+        '{adt.in1_segments}' => $in1Segments,
 
         // Attending provider (individual components)
         '{provider.att_npi}'   => hl7Text($pdrow['att_npi'] ?? ''),
