@@ -172,7 +172,7 @@ function receive_hl7_adt($hl7)
         if ($match_pid > 0) {
             // Patient found — update demographics
             $updatable_fields = [
-                'fname', 'lname', 'mname', 'DOB', 'sex',
+                'title', 'fname', 'lname', 'mname', 'DOB', 'sex',
                 'street', 'street_line_2', 'city', 'state', 'postal_code', 'county',
                 'phone_home', 'phone_biz', 'ss', 'pubpid',
                 'email', 'race', 'ethnicity', 'language', 'status',
@@ -316,7 +316,7 @@ function receive_hl7_adt($hl7)
  * Supports eCW ADT format fields (Jul 2025 spec):
  *   PID-2:  eCW Account Number (pubpid)
  *   PID-3:  External Patient ID (Vendor MRN)
- *   PID-5:  Patient Name (Last^First^MI)
+ *   PID-5:  Patient Name (Last^First^MI^Suffix^Prefix)
  *   PID-7:  Date of Birth (YYYYMMDD)
  *   PID-8:  Sex (M/F/U or Male/Female)
  *   PID-10: Race
@@ -344,11 +344,27 @@ function extract_pid_demographics($pid, $d2)
     // PID-3: Patient ID (internal / Vendor MRN)
     $ext_pid = explode($d2, $pid[3] ?? '')[0];
 
-    // PID-5: Patient Name (lname^fname^mname)
+    // PID-5: Patient Name (lname^fname^mname^suffix^prefix^degree)
     $name_parts = explode($d2, $pid[5] ?? '');
     $lname = mllp_hl7_decode($name_parts[0] ?? '');
     $fname = mllp_hl7_decode($name_parts[1] ?? '');
     $mname = mllp_hl7_decode($name_parts[2] ?? '');
+
+    // PID-5.5: Prefix / Title (Mr., Mrs., Ms., Dr.)
+    $prefix_raw = mllp_hl7_decode($name_parts[4] ?? '');
+    $title = '';
+    if (!empty($prefix_raw)) {
+        // Normalize to match OpenEMR's titles list option_ids (Mr., Mrs., Ms., Dr.)
+        $prefix_clean = rtrim($prefix_raw, '.');
+        $title_map = [
+            'mr'   => 'Mr.',
+            'mrs'  => 'Mrs.',
+            'ms'   => 'Ms.',
+            'dr'   => 'Dr.',
+            'miss' => 'Ms.',
+        ];
+        $title = $title_map[strtolower($prefix_clean)] ?? ($prefix_clean . '.');
+    }
 
     // PID-7: Date of Birth (YYYYMMDD)
     $dob_raw = $pid[7] ?? '';
@@ -398,7 +414,23 @@ function extract_pid_demographics($pid, $d2)
     $language = mllp_hl7_decode($pid[15] ?? '');
 
     // PID-16: Marital Status (maps to patient_data.status)
-    $marital_status = mllp_hl7_decode($pid[16] ?? '');
+    // eCW sends HL7 codes (M, S, D, W, L, T) or full text (Married, Single, etc.)
+    // OpenEMR stores option_ids from the 'marital' list (married, single, divorced, etc.)
+    $marital_raw = strtolower(trim(mllp_hl7_decode($pid[16] ?? '')));
+    $marital_status = '';
+    if (!empty($marital_raw)) {
+        $marital_map = [
+            'm' => 'married',    'married'          => 'married',
+            's' => 'single',     'single'           => 'single',
+            'd' => 'divorced',   'divorced'          => 'divorced',
+            'w' => 'widowed',    'widowed'           => 'widowed',
+            'l' => 'separated',  'separated'         => 'separated',
+            't' => 'domestic partner', 'domestic partner' => 'domestic partner',
+            'a' => 'single',     // HL7: Separated (some systems use A)
+            'p' => 'domestic partner', // HL7: Domestic Partner alternate
+        ];
+        $marital_status = $marital_map[$marital_raw] ?? $marital_raw;
+    }
 
     // PID-19: SSN (may arrive as digits-only "123456789" or with dashes "123-45-6789")
     $ss_raw = mllp_hl7_decode($pid[19] ?? '');
@@ -440,6 +472,7 @@ function extract_pid_demographics($pid, $d2)
     return [
         'ext_pid'       => $ext_pid,
         'pubpid'        => $pubpid,
+        'title'         => $title,
         'fname'         => $fname,
         'lname'         => $lname,
         'mname'         => $mname,
@@ -523,7 +556,7 @@ function create_patient_from_hl7($patient)
     $uuid = (new UuidRegistry(['table_name' => 'patient_data']))->createUuid();
 
     $sql = "INSERT INTO patient_data SET " .
-        "pid = ?, uuid = ?, pubpid = ?, " .
+        "pid = ?, uuid = ?, pubpid = ?, title = ?, " .
         "fname = ?, lname = ?, mname = ?, " .
         "DOB = ?, sex = ?, " .
         "street = ?, street_line_2 = ?, city = ?, state = ?, postal_code = ?, county = ?, " .
@@ -536,6 +569,7 @@ function create_patient_from_hl7($patient)
         $new_pid,
         $uuid,
         !empty($patient['pubpid']) ? $patient['pubpid'] : $new_pid,
+        $patient['title'] ?? '',
         $patient['fname'],
         $patient['lname'],
         $patient['mname'],
