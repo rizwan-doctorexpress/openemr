@@ -40,7 +40,7 @@ function gen_hl7_siu($eid, $ppid, $event_type, &$out)
     $row = sqlQuery(
         "SELECT e.pc_eid, e.pc_pid, e.pc_aid, e.pc_catid, e.pc_eventDate, " .
         "e.pc_startTime, e.pc_endTime, e.pc_duration, e.pc_apptstatus, " .
-        "e.pc_title, e.pc_hometext, e.pc_facility, " .
+        "e.pc_title, e.pc_hometext, e.pc_apptreason, e.pc_facility, " .
         "pd.pid, pd.pubpid, pd.fname, pd.lname, pd.mname, pd.DOB, pd.ss, " .
         "pd.phone_home, pd.phone_biz, pd.sex, pd.street, pd.city, pd.state, pd.postal_code, " .
         "u.npi AS provider_npi, u.lname AS provider_lname, u.fname AS provider_fname, " .
@@ -171,7 +171,7 @@ function gen_hl7_siu_from_data($row, $ppid, $event_type, &$out)
         $d1 .                                      // SCH-4: Placer Group Number
         $d1 .                                      // SCH-5: Schedule ID
         $d1 .                                      // SCH-6: Event Reason
-        $d1 . hl7Text($clean_reason) .             // SCH-7: Appointment Reason (cleaned)
+        $d1 . hl7Text($row['pc_apptreason'] ?? $clean_reason) . // SCH-7: Appointment Reason
         $d1 . hl7Text($row['category_name'] ?? $row['pc_title'] ?? '') . // SCH-8: Appointment Type (name as code — eCW rejects numeric catid)
         $d1 . $duration_minutes . $d2 . 'min' .    // SCH-9: Appointment Duration
         $d1 . 'min' .                              // SCH-10: Duration Units

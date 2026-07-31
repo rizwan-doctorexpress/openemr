@@ -55,6 +55,19 @@ class InsuranceService extends BaseService
         // TODO: we need to migrate the addresses in these tables into the Address table
         UuidRegistry::createMissingUuidsForTables([self::COVERAGE_TABLE, self::PATIENT_TABLE, self::INSURANCE_TABLE]);
         $this->coverageValidator = new CoverageValidator();
+
+        // Register ADT push listener so an A08 is sent when insurance data changes.
+        // Insurance is stored in a separate table (insurance_data) and saved independently
+        // from patient demographics, so the PatientUpdatedEvent never fires for insurance changes.
+        static $adtInsuranceListenerRegistered = false;
+        if (!$adtInsuranceListenerRegistered && !empty($GLOBALS['adt_push_enabled'])) {
+            require_once($GLOBALS['fileroot'] . "/library/adt_push_listener.php");
+            $this->getEventDispatcher()->addListener(
+                ServiceSaveEvent::EVENT_POST_SAVE,
+                'adt_push_on_insurance_saved'
+            );
+            $adtInsuranceListenerRegistered = true;
+        }
     }
 
     public function getUuidFields(): array

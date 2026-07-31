@@ -622,6 +622,7 @@ if (!empty($_POST['form_action']) && ($_POST['form_action'] == "save")) {
                     "pc_title = '" . add_escape_custom($_POST['form_title']) . "', " .
                     "pc_time = NOW(), " .
                     "pc_hometext = '" . add_escape_custom($_POST['form_comments']) . "', " .
+                    "pc_apptreason = '" . add_escape_custom($_POST['form_reason'] ?? '') . "', " .
                     "pc_room = '" . add_escape_custom($_POST['form_room']) . "', " .
                     "pc_informant = '" . add_escape_custom($_SESSION['authUserID']) . "', " .
                     "pc_eventDate = '" . add_escape_custom($event_date) . "', " .
@@ -718,6 +719,7 @@ if (!empty($_POST['form_action']) && ($_POST['form_action'] == "save")) {
                 "pc_title = '" . add_escape_custom($_POST['form_title']) . "', " .
                 "pc_time = NOW(), " .
                 "pc_hometext = '" . add_escape_custom($_POST['form_comments']) . "', " .
+                "pc_apptreason = '" . add_escape_custom($_POST['form_reason'] ?? '') . "', " .
                 "pc_room = '" . add_escape_custom($_POST['form_room']) . "', " .
                 "pc_informant = '" . add_escape_custom($_SESSION['authUserID']) . "', " .
                 "pc_eventDate = '" . add_escape_custom($event_date) . "', " .
@@ -886,6 +888,7 @@ if ($eid) {
     if (substr($hometext, 0, 6) == ':text:') {
         $hometext = substr($hometext, 6);
     }
+    $apptreason = $row['pc_apptreason'] ?? '';
 } else {
       // a NEW event
       $eventstartdate = $date; // for repeating event stuff - JRM Oct-08
@@ -1787,6 +1790,14 @@ if (empty($_GET['prov'])) { ?>
     </div>
     <?php } ?>
 </div><!-- status row -->
+<div class="form-row mx-2">
+    <div class="col-sm form-group">
+        <label><?php echo xlt('Reason'); ?>:</label>
+        <input class='form-control' type='text' name='form_reason'
+               value='<?php echo attr($apptreason ?? ''); ?>'
+               title='<?php echo xla('Reason for the appointment'); ?>' />
+    </div>
+</div>
 <div class="form-row mx-2">
     <div class="col-sm form-group">
         <label><?php echo xlt('Comments'); ?>:</label>

@@ -552,3 +552,14 @@ UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '.Procedure' WHERE `
 #IfRow openemr_postcalendar_categories pc_catname MC review
 UPDATE `openemr_postcalendar_categories` SET `pc_catname` = '_MC review' WHERE `pc_catname` = 'MC review';
 #EndIf
+
+-- ============================================================
+-- PART 7: Add Appointment Reason field
+-- ============================================================
+-- SCH-7 (Appointment Reason) from eCW is separate from the visit type
+-- (SCH-8 → pc_title/category). This column stores it independently
+-- so it round-trips correctly on SIU inbound/outbound.
+
+#IfMissingColumn openemr_postcalendar_events pc_apptreason
+ALTER TABLE `openemr_postcalendar_events` ADD COLUMN `pc_apptreason` text AFTER `pc_hometext`;
+#EndIf

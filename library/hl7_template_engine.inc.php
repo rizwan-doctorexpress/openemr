@@ -759,7 +759,7 @@ function build_siu_placeholders($row, $pprow, $event_type, $today)
         // Appointment
         '{appointment.eid}'            => $pc_eid,
         '{appointment.filler_id}'      => $ecw_filler_id,
-        '{appointment.reason}'         => hl7Text($clean_reason),
+        '{appointment.reason}'         => hl7Text($row['pc_apptreason'] ?? $clean_reason),
         '{appointment.category_id}'    => $row['pc_catid'] ?? '',
         '{appointment.category_name}'  => hl7Text($row['category_name'] ?? $row['pc_title'] ?? ''),
         '{appointment.duration}'       => $duration_minutes,

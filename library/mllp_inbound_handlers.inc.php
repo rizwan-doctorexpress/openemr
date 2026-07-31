@@ -174,7 +174,7 @@ function receive_hl7_adt($hl7)
             $updatable_fields = [
                 'title', 'fname', 'lname', 'mname', 'DOB', 'sex',
                 'street', 'street_line_2', 'city', 'state', 'postal_code', 'county',
-                'phone_home', 'phone_biz', 'ss', 'pubpid',
+                'phone_home', 'phone_biz', 'phone_cell', 'ss', 'pubpid',
                 'email', 'race', 'ethnicity', 'language', 'status',
                 'deceased_date', 'sexual_orientation', 'gender_identity',
             ];
@@ -402,13 +402,23 @@ function extract_pid_demographics($pid, $d2)
     $phone_home = adt_normalize_phone($phone_home_raw);
     $email = mllp_hl7_decode($pid13_parts[1] ?? '');
 
-    // PID-14: Business Phone (eCW may send ^phone in component 2)
+    // PID-14: Business Phone and Cell Phone
+    // eCW sends PID-14 as "Business^Cell" — two phone numbers in components 1 and 2.
     $pid14_parts = explode($d2, $pid[14] ?? '');
-    $phone_biz_raw = mllp_hl7_decode($pid14_parts[0] ?? '');
-    if (empty($phone_biz_raw)) {
-        $phone_biz_raw = mllp_hl7_decode($pid14_parts[1] ?? '');
+    $pid14_comp1 = mllp_hl7_decode($pid14_parts[0] ?? '');
+    $pid14_comp2 = mllp_hl7_decode($pid14_parts[1] ?? '');
+    $phone_biz = '';
+    $phone_cell = '';
+    if (!empty($pid14_comp1)) {
+        $phone_biz = adt_normalize_phone($pid14_comp1);
+        // Component 2 is cell phone when component 1 has business phone
+        if (!empty($pid14_comp2)) {
+            $phone_cell = adt_normalize_phone($pid14_comp2);
+        }
+    } elseif (!empty($pid14_comp2)) {
+        // Fallback: if component 1 empty, component 2 is business phone (legacy behavior)
+        $phone_biz = adt_normalize_phone($pid14_comp2);
     }
-    $phone_biz = adt_normalize_phone($phone_biz_raw);
 
     // PID-15: Primary Language
     $language = mllp_hl7_decode($pid[15] ?? '');
@@ -486,6 +496,7 @@ function extract_pid_demographics($pid, $d2)
         'county'        => $county,
         'phone_home'    => $phone_home,
         'phone_biz'     => $phone_biz,
+        'phone_cell'    => $phone_cell,
         'ss'            => $ss,
         'email'         => $email,
         'race'          => $race,
@@ -560,7 +571,7 @@ function create_patient_from_hl7($patient)
         "fname = ?, lname = ?, mname = ?, " .
         "DOB = ?, sex = ?, " .
         "street = ?, street_line_2 = ?, city = ?, state = ?, postal_code = ?, county = ?, " .
-        "phone_home = ?, phone_biz = ?, ss = ?, " .
+        "phone_home = ?, phone_biz = ?, phone_cell = ?, ss = ?, " .
         "email = ?, race = ?, ethnicity = ?, language = ?, status = ?, " .
         "deceased_date = ?, sexual_orientation = ?, gender_identity = ?, " .
         "date = NOW(), regdate = NOW()";
@@ -583,6 +594,7 @@ function create_patient_from_hl7($patient)
         $patient['county'] ?? '',
         $patient['phone_home'],
         $patient['phone_biz'],
+        $patient['phone_cell'] ?? '',
         $patient['ss'],
         $patient['email'] ?? '',
         $patient['race'] ?? '',
@@ -1204,9 +1216,15 @@ function receive_hl7_siu($hl7)
         $end_time = '09:15:00';
         $appt_status = '-'; // default: pending
 
+        $appt_reason = '';
         if ($sch) {
-            $ecw_appt_id = $sch[1] ?? '';
-            // eCW puts appointment type text at SCH-8 (not SCH-7 = Appointment Reason).
+            // SCH-1: Placer Appointment ID — extract first component only (e.g. "257424^^" → "257424")
+            $ecw_appt_id = explode($d2, $sch[1] ?? '')[0];
+
+            // SCH-7: Appointment Reason (e.g. "1 month f/u") — separate from visit type
+            $appt_reason = trim(mllp_hl7_decode($sch[7] ?? ''));
+
+            // SCH-8: Appointment Type / Visit Type (e.g. "Follow-up", "**New Pt").
             // Extract first component only (before ^). Prefixes (**, *, ., _) are part
             // of the actual visit type code and must be preserved for category matching.
             $appt_type_raw = explode($d2, $sch[8] ?? '')[0];
@@ -1249,19 +1267,30 @@ function receive_hl7_siu($hl7)
             // OpenEMR stores status as a single option_id from the 'apptstat' list_options list.
             // Unmapped/unknown codes default to '-' (None) to avoid UI rendering garbage HTML.
             $ecw_status_map = [
-                'PEN'    => '-',  // Pending → None (default)
-                'PEND'   => '-',
-                'ARR'    => '@',  // Arrived
-                'CHECK'  => '@',  // Checked In
-                'CHK'    => '@',
-                'COMP'   => '>',  // Completed / Checked out
-                'COM'    => '>',
-                'CNL'    => 'x',  // Cancelled
-                'CANCEL' => 'x',
-                'CAN'    => 'x',
-                'NS'     => '?',  // No Show
-                'NSH'    => '?',
-                'NOSHOW' => '?',
+                'PEN'        => '-',  // Pending → None (default)
+                'PEND'       => '-',
+                'PENDING'    => '-',
+                'ARR'        => '@',  // Arrived
+                'ARRIVED'    => '@',
+                'CHECK'      => '@',  // Checked In
+                'CHK'        => '>',  // Check Out → Checked Out (eCW spec Appendix 2.5)
+                'CHECKOUT'   => '>',
+                'CHECK OUT'  => '>',
+                'COMP'       => '>',  // Completed / Checked out
+                'COM'        => '>',
+                'COMPLETED'  => '>',
+                'CNL'        => 'x',  // Cancelled
+                'CANCEL'     => 'x',
+                'CANCELLED'  => 'x',
+                'CAN'        => 'x',
+                'CANC'       => 'x',  // eCW spec Appendix 2.5
+                'NS'         => '?',  // No Show
+                'NSH'        => '?',
+                'NOSHOW'     => '?',
+                'NO SHOW'    => '?',
+                'N/S'        => '?',  // eCW spec Appendix 2.5
+                'R/S'        => '-',  // Rescheduled → Pending
+                'RESCHEDULED' => '-',
             ];
             // Check if the raw eCW code exists directly in this OpenEMR instance's apptstat
             // list_options (e.g. a custom PEN/ARR list). If so, use it as-is so the status
@@ -1397,7 +1426,7 @@ function receive_hl7_siu($hl7)
             return siu_cancel_appointment($ecw_appt_id, $patient_id);
         } elseif ($event_type === 'S13' || $event_type === 'S14') {
             // Modify — try to find and update existing appointment (S14 is eCW's alias for S13)
-            return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id);
+            return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id, $appt_reason);
         } else {
             // S12 — New appointment, but check for duplicates first.
             // eCW sends a confirmation S12 back after processing our outbound S12,
@@ -1426,11 +1455,11 @@ function receive_hl7_siu($hl7)
 
             if (!empty($dup['pc_eid'])) {
                 // Existing appointment found — update with eCW data (confirmation of our outbound S12)
-                return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id);
+                return siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id, $appt_reason);
             }
 
             // Genuinely new appointment from eCW
-            return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id);
+            return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $appt_status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id, $appt_reason);
         }
     } finally {
         $GLOBALS['_siu_receiving_in_progress'] = false;
@@ -1440,7 +1469,7 @@ function receive_hl7_siu($hl7)
 /**
  * Create a new appointment from SIU^S12 data.
  */
-function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid = 5, $pc_title = 'Office Visit', $facility_id = 0, $ecw_raw = '', $billing_facility_id = 0)
+function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid = 5, $pc_title = 'Office Visit', $facility_id = 0, $ecw_raw = '', $billing_facility_id = 0, $appt_reason = '')
 {
     $uuid = (new UuidRegistry(['table_name' => 'openemr_postcalendar_events']))->createUuid();
 
@@ -1465,11 +1494,11 @@ function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
     $pc_eid = sqlInsert(
         "INSERT INTO openemr_postcalendar_events SET " .
         "uuid = ?, pc_pid = ?, pc_catid = ?, pc_title = ?, " .
-        "pc_hometext = ?, pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?, " .
+        "pc_hometext = ?, pc_apptreason = ?, pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?, " .
         "pc_duration = ?, pc_apptstatus = ?, pc_aid = ?, pc_facility = ?, pc_billing_location = ?, " .
         "pc_informant = 1, pc_eventstatus = 1, pc_sharing = 1",
         [
-            $uuid, $patient_id, $pc_catid, $pc_title, $hometext, $event_date,
+            $uuid, $patient_id, $pc_catid, $pc_title, $hometext, $appt_reason, $event_date,
             $start_time, $end_time, $duration_sec,
             $status, $provider_id, $facility_id, $billing_facility_id
         ]
@@ -1490,7 +1519,7 @@ function siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
 /**
  * Update an existing appointment from SIU^S13 data.
  */
-function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid = 5, $pc_title = 'Office Visit', $facility_id = 0, $ecw_raw = '', $billing_facility_id = 0)
+function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid = 5, $pc_title = 'Office Visit', $facility_id = 0, $ecw_raw = '', $billing_facility_id = 0, $appt_reason = '')
 {
     $existing = null;
 
@@ -1512,7 +1541,7 @@ function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
 
     if (empty($existing['pc_eid'])) {
         // No existing appointment found — create instead
-        return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id);
+        return siu_create_appointment($ecw_appt_id, $patient_id, $event_date, $start_time, $end_time, $duration_sec, $reason, $provider_id, $status, $pc_catid, $pc_title, $facility_id, $ecw_raw, $billing_facility_id, $appt_reason);
     }
 
     $pc_eid = $existing['pc_eid'];
@@ -1550,9 +1579,9 @@ function siu_update_appointment($ecw_appt_id, $patient_id, $event_date, $start_t
         "UPDATE openemr_postcalendar_events SET " .
         "pc_catid = ?, pc_title = ?, pc_facility = ?, pc_billing_location = ?, " .
         "pc_eventDate = ?, pc_startTime = ?, pc_endTime = ?, pc_duration = ?, " .
-        "pc_hometext = ?, pc_apptstatus = ?, pc_aid = ? " .
+        "pc_hometext = ?, pc_apptreason = ?, pc_apptstatus = ?, pc_aid = ? " .
         "WHERE pc_eid = ?",
-        [$pc_catid, $pc_title, $facility_id, $billing_facility_id, $event_date, $start_time, $end_time, $duration_sec, $hometext, $status, $provider_id, $pc_eid]
+        [$pc_catid, $pc_title, $facility_id, $billing_facility_id, $event_date, $start_time, $end_time, $duration_sec, $hometext, $appt_reason, $status, $provider_id, $pc_eid]
     );
 
     EventAuditLogger::instance()->newEvent(
