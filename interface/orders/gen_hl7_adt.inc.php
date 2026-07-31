@@ -48,6 +48,10 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         "SELECT pd.pid, pd.pubpid, pd.fname, pd.lname, pd.mname, pd.DOB, pd.ss, " .
         "pd.phone_home, pd.phone_biz, pd.sex, pd.street, pd.city, pd.state, pd.postal_code, " .
         "pd.race, pd.ethnicity, pd.email, pd.language, pd.status, " .
+        "pd.title, pd.suffix, pd.street_line_2, pd.deceased_date, " .
+        "pd.guardiansname, pd.guardianrelationship, pd.guardiansex, " .
+        "pd.guardianaddress, pd.guardiancity, pd.guardianstate, " .
+        "pd.guardianpostalcode, pd.guardianphone, pd.guardianworkphone, " .
         "pd.providerID, pd.ref_providerID, " .
         "u_att.npi AS att_npi, u_att.lname AS att_lname, u_att.fname AS att_fname, u_att.mname AS att_mname, " .
         "u_ref.npi AS ref_npi, u_ref.lname AS ref_lname, u_ref.fname AS ref_fname, u_ref.mname AS ref_mname " .
@@ -120,14 +124,16 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         $d1 . $pid2 .                              // PID-4: Alternate Patient ID (= PID-2, per eCW spec samples)
         $d1 . hl7Text($pdrow['lname']) .
             $d2 . hl7Text($pdrow['fname']) .
-            $d2 . hl7Text($pdrow['mname'] ?? '') . // PID-5: Last^First^MI (always 3 components)
+            $d2 . hl7Text($pdrow['mname'] ?? '') .
+            $d2 . hl7Text($pdrow['suffix'] ?? '') .
+            $d2 . hl7Text($pdrow['title'] ?? '') . // PID-5: Last^First^MI^Suffix^Prefix
         $d1 .                                      // PID-6: Mother's Maiden Name
         $d1 . hl7Date($pdrow['DOB']) .             // PID-7: Date of Birth (YYYYMMDD)
         $d1 . hl7Sex($pdrow['sex']) .              // PID-8: Sex (F/M/U)
         $d1 .                                      // PID-9: Patient Alias
         $d1 . hl7Text($pdrow['race'] ?? '') .      // PID-10: Race
         $d1 . hl7Text($pdrow['street'] ?? '') .
-            $d2 .
+            $d2 . hl7Text($pdrow['street_line_2'] ?? '') .
             $d2 . hl7Text($pdrow['city'] ?? '') .
             $d2 . hl7Text($pdrow['state'] ?? '') .
             $d2 . hl7Zip($pdrow['postal_code'] ?? '') .  // PID-11: Addr1^Addr2^City^State^ZIP
@@ -136,14 +142,34 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
             (!empty($pdrow['email']) ? $d2 . hl7Text($pdrow['email']) : '') . // PID-13: Phone^Email (digits only, no trailing ^ when no email)
         $d1 . hl7PhoneDigits($pdrow['phone_biz'] ?? '') . // PID-14: Phone Business (digits only per eCW)
         $d1 . hl7Text($pdrow['language'] ?? '') .  // PID-15: Primary Language
-        $d1 . hl7Text($pdrow['status'] ?? '') .    // PID-16: Marital Status
+        $d1 . ucwords($pdrow['status'] ?? '') .    // PID-16: Marital Status (capitalized for eCW)
         $d1 .                                      // PID-17: Religion — eCW: "Not supported"
         $d1 .                                      // PID-18: Patient Account Number
         $d1 . hl7SSNRaw($pdrow['ss'] ?? '') .      // PID-19: SSN (digits only, no dashes)
         $d1 .                                      // PID-20: Driver's License
         $d1 .                                      // PID-21: Mother's Identifier
         $d1 . hl7Text($pdrow['ethnicity'] ?? '') . // PID-22: Ethnicity
+        $d1 .                                      // PID-23: Birthplace
+        $d1 .                                      // PID-24: Multiple Birth
+        $d1 .                                      // PID-25: Birth Order
+        $d1 .                                      // PID-26: Citizenship
+        $d1 .                                      // PID-27: Veterans Military Status
+        $d1 .                                      // PID-28: Nationality
+        $d1 . hl7Date($pdrow['deceased_date'] ?? '') . // PID-29: Patient Death Date
+        $d1 . (!empty($pdrow['deceased_date']) ? 'Y' : '') . // PID-30: Death Indicator
         $d0;
+
+    // ---- PD1 - Patient Additional Demographics ----
+    // PD1-4: Primary Care Provider (NPI^Last^First^MI) — only if provider assigned
+    $pd1_provider = hl7Provider($pdrow, 'att');
+    if (!empty($pd1_provider)) {
+        $out .= "PD1" .
+            $d1 .                              // PD1-1: Living Dependency
+            $d1 .                              // PD1-2: Living Arrangement
+            $d1 .                              // PD1-3: Primary Facility
+            $d1 . $pd1_provider .              // PD1-4: Primary Care Provider
+            $d0;
+    }
 
     // ---- PV1 - Patient Visit ----
     // PV1-7: Attending Provider (NPI^Last^First^MI)
@@ -159,6 +185,106 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         $d1 . hl7Provider($pdrow, 'ref') .         // PV1-8: Referring Doctor (NPI^Last^First^MI)
         $d1 .                                      // PV1-9: Consulting Doctor
         $d0;
+
+    // ---- GT1 - Guarantor ----
+    // Use patient as self-guarantor (most common case)
+    $out .= "GT1" .
+        $d1 . "1" .                                // GT1-1: Set ID
+        $d1 .                                      // GT1-2: Guarantor Number
+        $d1 . hl7Text($pdrow['lname']) .
+            $d2 . hl7Text($pdrow['fname']) .
+            $d2 . hl7Text($pdrow['mname'] ?? '') . // GT1-3: Guarantor Name
+        $d1 .                                      // GT1-4: Guarantor Spouse Name
+        $d1 . hl7Text($pdrow['street'] ?? '') .
+            $d2 .
+            $d2 . hl7Text($pdrow['city'] ?? '') .
+            $d2 . hl7Text($pdrow['state'] ?? '') .
+            $d2 . hl7Zip($pdrow['postal_code'] ?? '') . // GT1-5: Guarantor Address
+        $d1 . hl7PhoneDigits($pdrow['phone_home'] ?? '') . // GT1-6: Guarantor Phone Home
+        $d1 . hl7PhoneDigits($pdrow['phone_biz'] ?? '') . // GT1-7: Guarantor Phone Biz
+        $d1 . hl7Date($pdrow['DOB']) .             // GT1-8: Guarantor DOB
+        $d1 . hl7Sex($pdrow['sex']) .              // GT1-9: Guarantor Sex
+        $d1 .                                      // GT1-10: Guarantor Type
+        $d1 . 'Self' .                             // GT1-11: Guarantor Relationship
+        $d1 .                                      // GT1-12: Guarantor SSN
+        $d0;
+
+    // ---- NK1 - Next of Kin (Guardian) ----
+    // Only generate if guardiansname is populated
+    $guardian_name = trim($pdrow['guardiansname'] ?? '');
+    if (!empty($guardian_name)) {
+        // Split "First Last" into Last^First for HL7
+        $name_parts = explode(' ', $guardian_name, 2);
+        if (count($name_parts) === 2) {
+            $nk1_fname = $name_parts[0];
+            $nk1_lname = $name_parts[1];
+        } else {
+            $nk1_lname = $name_parts[0];
+            $nk1_fname = '';
+        }
+
+        $out .= "NK1" .
+            $d1 . "1" .                            // NK1-1: Set ID
+            $d1 . hl7Text($nk1_lname) .
+                $d2 . hl7Text($nk1_fname) .        // NK1-2: Name (Last^First)
+            $d1 . hl7Text($pdrow['guardianrelationship'] ?? '') . // NK1-3: Relationship
+            $d1 . hl7Text($pdrow['guardianaddress'] ?? '') .
+                $d2 .
+                $d2 . hl7Text($pdrow['guardiancity'] ?? '') .
+                $d2 . hl7Text($pdrow['guardianstate'] ?? '') .
+                $d2 . hl7Zip($pdrow['guardianpostalcode'] ?? '') . // NK1-4: Address
+            $d1 . hl7PhoneDigits($pdrow['guardianphone'] ?? '') . // NK1-5: Phone Home
+            $d1 . hl7PhoneDigits($pdrow['guardianworkphone'] ?? '') . // NK1-6: Phone Biz
+            str_repeat($d1, 8) .                   // NK1-7 to NK1-14
+            $d1 . hl7Sex($pdrow['guardiansex'] ?? '') . // NK1-15: Sex
+            $d1 .                                  // NK1-16
+            $d0;
+    }
+
+    // ---- IN1 - Insurance ----
+    // Load insurance data using the same pattern as ORM order generation
+    $payers = loadPayerInfo($pid);
+    $setid = 0;
+    foreach ($payers as $payer) {
+        if (empty($payer['data']['provider'])) {
+            continue;
+        }
+        $payer_object = $payer['object'];
+        $payer_address = $payer_object->get_address();
+        $out .= "IN1" .
+            $d1 . ++$setid .                                    // IN1-1: Set ID
+            $d1 .                                                // IN1-2: Insurance Plan ID
+            $d1 . hl7Text($payer['company']['id']) .             // IN1-3: Insurance Company ID
+            $d1 . hl7Text($payer['company']['name']) .           // IN1-4: Insurance Company Name
+            $d1 . hl7Text($payer_address->get_line1()) .         // IN1-5: Company Address
+                $d2 .
+                $d2 . hl7Text($payer_address->get_city()) .
+                $d2 . hl7Text($payer_address->get_state()) .
+                $d2 . hl7Zip($payer_address->get_zip()) .
+            $d1 .                                                // IN1-6: Contact Person
+            $d1 . hl7Phone($payer_object->get_phone()) .         // IN1-7: Phone
+            $d1 . hl7Text($payer['data']['group_number'] ?? '') . // IN1-8: Group Number
+            $d1 . hl7Text($payer['data']['plan_name'] ?? '') .   // IN1-9: Group/Plan Name
+            $d1 . $d1 .                                          // IN1-10, IN1-11
+            $d1 . hl7Date($payer['data']['date'] ?? '') .        // IN1-12: Effective Date
+            $d1 . hl7Date($payer['data']['date_end'] ?? '') .    // IN1-13: Expiration Date
+            $d1 . $d1 .                                          // IN1-14, IN1-15
+            $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .  // IN1-16: Subscriber Name
+                $d2 . hl7Text($payer['data']['subscriber_fname'] ?? '') .
+                $d2 . hl7Text($payer['data']['subscriber_mname'] ?? '') .
+            $d1 . hl7Relation($payer['data']['subscriber_relationship'] ?? '') . // IN1-17: Relationship
+            $d1 . hl7Date($payer['data']['subscriber_DOB'] ?? '') . // IN1-18: Subscriber DOB
+            $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') . // IN1-19: Subscriber Address
+                $d2 .
+                $d2 . hl7Text($payer['data']['subscriber_city'] ?? '') .
+                $d2 . hl7Text($payer['data']['subscriber_state'] ?? '') .
+                $d2 . hl7Zip($payer['data']['subscriber_postal_code'] ?? '') .
+            str_repeat($d1, 16) .                                // IN1-20 to IN1-35
+            $d1 . hl7Text($payer['data']['policy_number'] ?? '') . // IN1-36: Policy Number
+            str_repeat($d1, 6) .                                 // IN1-37 to IN1-42
+            $d1 . hl7Sex($payer['data']['subscriber_sex'] ?? '') . // IN1-43: Subscriber Sex
+            $d0;
+    }
 
     return '';
 }

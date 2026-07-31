@@ -192,6 +192,12 @@ function build_sample_placeholders()
         '{patient.phone_home}' => '(555)123-4567',
         '{patient.phone_biz}'  => '(555)987-6543',
         '{patient.ss}'         => '123-45-6789',
+        '{patient.title}'          => 'Mr.',
+        '{patient.suffix}'         => 'Jr.',
+        '{patient.street_line_2}'  => 'Suite 200',
+        '{patient.deceased_date}'  => '',
+        '{patient.death_indicator}' => '',
+        '{patient.marital_status_cap}' => 'Married',
 
         '{provider.npi}'   => '1234567890',
         '{provider.fname}' => 'JANE',
@@ -276,6 +282,12 @@ function get_placeholder_reference()
             '{patient.ethnicity}'  => 'Ethnicity',
             '{patient.language}'   => 'Primary Language',
             '{patient.marital_status}' => 'Marital Status',
+            '{patient.title}'          => 'Title/Prefix (Mr., Mrs., etc.)',
+            '{patient.suffix}'         => 'Name Suffix (Jr., Sr., etc.)',
+            '{patient.street_line_2}'  => 'Street Address Line 2',
+            '{patient.deceased_date}'  => 'Deceased Date (YYYYMMDD)',
+            '{patient.death_indicator}' => 'Death Indicator (Y or empty)',
+            '{patient.marital_status_cap}' => 'Marital Status (Capitalized for eCW)',
         ),
         'Provider Data (MDM/SIU/DFT)' => array(
             '{provider.npi}'   => 'NPI Number',
@@ -476,6 +488,12 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
         '{patient.ethnicity}'  => hl7Text($pdrow['ethnicity'] ?? ''),
         '{patient.language}'   => hl7Text($pdrow['language'] ?? ''),
         '{patient.marital_status}' => hl7Text($pdrow['status'] ?? ''),
+        '{patient.title}'          => hl7Text($pdrow['title'] ?? ''),
+        '{patient.suffix}'         => hl7Text($pdrow['suffix'] ?? ''),
+        '{patient.street_line_2}'  => hl7Text($pdrow['street_line_2'] ?? ''),
+        '{patient.deceased_date}'  => hl7Date($pdrow['deceased_date'] ?? ''),
+        '{patient.death_indicator}' => !empty($pdrow['deceased_date']) ? 'Y' : '',
+        '{patient.marital_status_cap}' => ucwords($pdrow['status'] ?? ''),
 
         // Attending provider (individual components)
         '{provider.att_npi}'   => hl7Text($pdrow['att_npi'] ?? ''),
