@@ -259,58 +259,72 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
     // ---- IN1 - Insurance ----
     // Load insurance data using the same pattern as ORM order generation
     // Per eCW ADT Inbound spec: IN1-15 (Plan Type), IN1-17 (Relationship code), IN1-20/21 (Benefits/COB)
-    $payers = loadPayerInfo($pid);
-    $setid = 0;
-    foreach ($payers as $payer) {
-        if (empty($payer['data']['provider'])) {
-            continue;
+    $in1Built = false;
+    try {
+        $payers = loadPayerInfo($pid);
+        $setid = 0;
+        foreach ($payers as $payer) {
+            if (empty($payer['data']['provider'])) {
+                continue;
+            }
+            $payer_object = $payer['object'];
+            $payer_address = $payer_object->get_address();
+            // IN1-20: Map accept_assignment (TRUE -> Y, FALSE/empty -> empty)
+            $acceptAssign = '';
+            $rawAssign = $payer['data']['accept_assignment'] ?? '';
+            if (strtoupper($rawAssign) === 'TRUE') {
+                $acceptAssign = 'Y';
+            } elseif (strtoupper($rawAssign) === 'FALSE') {
+                $acceptAssign = 'N';
+            }
+            $out .= "IN1" .
+                $d1 . ++$setid .                                    // IN1-1: Set ID
+                $d1 .                                                // IN1-2: Insurance Plan ID (N)
+                $d1 . hl7Text($payer['company']['id']) .             // IN1-3: Insurance Company ID
+                $d1 . hl7Text($payer['company']['name']) .           // IN1-4: Insurance Company Name
+                $d1 . hl7Text($payer_address->get_line1()) .         // IN1-5: Company Address (Add1^Add2^City^State^ZIP)
+                    $d2 . hl7Text($payer_address->get_line2()) .
+                    $d2 . hl7Text($payer_address->get_city()) .
+                    $d2 . hl7Text($payer_address->get_state()) .
+                    $d2 . hl7Zip($payer_address->get_zip()) .
+                $d1 .                                                // IN1-6: Contact Person (N)
+                $d1 . hl7PhoneDigits($payer_object->get_phone()) .   // IN1-7: Phone (digits only per eCW)
+                $d1 . hl7Text($payer['data']['group_number'] ?? '') . // IN1-8: Group Number
+                $d1 . hl7Text($payer['data']['plan_name'] ?? '') .   // IN1-9: Group/Plan Name
+                $d1 . $d1 .                                          // IN1-10, IN1-11 (N)
+                $d1 . hl7Date($payer['data']['date'] ?? '') .        // IN1-12: Effective Date
+                $d1 . hl7Date($payer['data']['date_end'] ?? '') .    // IN1-13: Expiration Date
+                $d1 .                                                // IN1-14: Authorization Info (N)
+                $d1 . hl7Text($payer['data']['policy_type'] ?? '') . // IN1-15: Plan Type
+                $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .  // IN1-16: Subscriber Name (Last^First^MI)
+                    $d2 . hl7Text($payer['data']['subscriber_fname'] ?? '') .
+                    $d2 . hl7Text($payer['data']['subscriber_mname'] ?? '') .
+                $d1 . hl7RelationCode($payer['data']['subscriber_relationship'] ?? '') . // IN1-17: Relationship (numeric per Appendix 2.3)
+                $d1 . hl7Date($payer['data']['subscriber_DOB'] ?? '') . // IN1-18: Subscriber DOB
+                $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') . // IN1-19: Subscriber Address (Add1^Add2^City^State^ZIP)
+                    $d2 .
+                    $d2 . hl7Text($payer['data']['subscriber_city'] ?? '') .
+                    $d2 . hl7Text($payer['data']['subscriber_state'] ?? '') .
+                    $d2 . hl7Zip($payer['data']['subscriber_postal_code'] ?? '') .
+                $d1 . $acceptAssign .                                // IN1-20: Assignment of Benefits (Y/N)
+                $d1 . $setid .                                       // IN1-21: Coordination of Benefits (priority)
+                str_repeat($d1, 14) .                                // IN1-22 to IN1-35 (empty)
+                $d1 . hl7Text($payer['data']['policy_number'] ?? '') . // IN1-36: Policy Number
+                str_repeat($d1, 6) .                                 // IN1-37 to IN1-42 (empty)
+                $d1 . hl7Sex($payer['data']['subscriber_sex'] ?? '') . // IN1-43: Subscriber Sex
+                $d0;
+            $in1Built = true;
         }
-        $payer_object = $payer['object'];
-        $payer_address = $payer_object->get_address();
-        // IN1-20: Map accept_assignment (TRUE → Y, FALSE/empty → empty)
-        $acceptAssign = '';
-        $rawAssign = $payer['data']['accept_assignment'] ?? '';
-        if (strtoupper($rawAssign) === 'TRUE') {
-            $acceptAssign = 'Y';
-        } elseif (strtoupper($rawAssign) === 'FALSE') {
-            $acceptAssign = 'N';
-        }
-        $out .= "IN1" .
-            $d1 . ++$setid .                                    // IN1-1: Set ID
-            $d1 .                                                // IN1-2: Insurance Plan ID (N)
-            $d1 . hl7Text($payer['company']['id']) .             // IN1-3: Insurance Company ID
-            $d1 . hl7Text($payer['company']['name']) .           // IN1-4: Insurance Company Name
-            $d1 . hl7Text($payer_address->get_line1()) .         // IN1-5: Company Address (Add1^Add2^City^State^ZIP)
-                $d2 . hl7Text($payer_address->get_line2()) .
-                $d2 . hl7Text($payer_address->get_city()) .
-                $d2 . hl7Text($payer_address->get_state()) .
-                $d2 . hl7Zip($payer_address->get_zip()) .
-            $d1 .                                                // IN1-6: Contact Person (N)
-            $d1 . hl7PhoneDigits($payer_object->get_phone()) .   // IN1-7: Phone (digits only per eCW)
-            $d1 . hl7Text($payer['data']['group_number'] ?? '') . // IN1-8: Group Number
-            $d1 . hl7Text($payer['data']['plan_name'] ?? '') .   // IN1-9: Group/Plan Name
-            $d1 . $d1 .                                          // IN1-10, IN1-11 (N)
-            $d1 . hl7Date($payer['data']['date'] ?? '') .        // IN1-12: Effective Date
-            $d1 . hl7Date($payer['data']['date_end'] ?? '') .    // IN1-13: Expiration Date
-            $d1 .                                                // IN1-14: Authorization Info (N)
-            $d1 . hl7Text($payer['data']['policy_type'] ?? '') . // IN1-15: Plan Type
-            $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .  // IN1-16: Subscriber Name (Last^First^MI)
-                $d2 . hl7Text($payer['data']['subscriber_fname'] ?? '') .
-                $d2 . hl7Text($payer['data']['subscriber_mname'] ?? '') .
-            $d1 . hl7RelationCode($payer['data']['subscriber_relationship'] ?? '') . // IN1-17: Relationship (numeric per Appendix 2.3)
-            $d1 . hl7Date($payer['data']['subscriber_DOB'] ?? '') . // IN1-18: Subscriber DOB
-            $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') . // IN1-19: Subscriber Address (Add1^Add2^City^State^ZIP)
-                $d2 .
-                $d2 . hl7Text($payer['data']['subscriber_city'] ?? '') .
-                $d2 . hl7Text($payer['data']['subscriber_state'] ?? '') .
-                $d2 . hl7Zip($payer['data']['subscriber_postal_code'] ?? '') .
-            $d1 . $acceptAssign .                                // IN1-20: Assignment of Benefits (Y/N)
-            $d1 . $setid .                                       // IN1-21: Coordination of Benefits (priority)
-            str_repeat($d1, 14) .                                // IN1-22 to IN1-35 (empty)
-            $d1 . hl7Text($payer['data']['policy_number'] ?? '') . // IN1-36: Policy Number
-            str_repeat($d1, 6) .                                 // IN1-37 to IN1-42 (empty)
-            $d1 . hl7Sex($payer['data']['subscriber_sex'] ?? '') . // IN1-43: Subscriber Sex
-            $d0;
+    } catch (\Throwable $e) {
+        (new \OpenEMR\Common\Logging\SystemLogger())->errorLogCaller(
+            "ADT hardcoded IN1: loadPayerInfo failed, using SQL fallback",
+            ['error' => $e->getMessage(), 'pid' => $pid]
+        );
+    }
+
+    // Fallback: if loadPayerInfo produced no IN1 segments, try direct SQL
+    if (!$in1Built && function_exists('adt_build_in1_from_sql')) {
+        $out .= adt_build_in1_from_sql($pid, $d0, $d1, $d2);
     }
 
     return '';

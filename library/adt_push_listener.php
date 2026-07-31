@@ -129,7 +129,7 @@ function adt_push_send_deferred_a04(): void
             "ADT push: successfully sent ADT^A04",
             ['pid' => $pid, 'ppid' => $ppid]
         );
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
         $logger->errorLogCaller(
             "ADT push: unexpected error - " . $e->getMessage(),
             ['exception' => $e->getMessage(), 'pid' => $pid]
@@ -237,7 +237,7 @@ function adt_push_on_patient_updated(PatientUpdatedEvent $event): void
                 'ppid' => $ppid
             ]
         );
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
         $logger->errorLogCaller(
             "ADT push: unexpected error - " . $e->getMessage(),
             ['exception' => $e->getMessage(), 'pid' => $pid]
@@ -344,7 +344,7 @@ function adt_push_on_insurance_saved(ServiceSaveEvent $event): void
             "ADT push: successfully sent ADT^A08 after insurance save",
             ['pid' => $pid, 'ppid' => $ppid, 'insurance_type' => $saveData['type'] ?? '']
         );
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
         $logger->errorLogCaller(
             "ADT push (insurance save): unexpected error - " . $e->getMessage(),
             ['exception' => $e->getMessage(), 'pid' => $pid]

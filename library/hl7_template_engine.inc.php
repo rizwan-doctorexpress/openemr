@@ -532,62 +532,86 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
     // IN1-20 accept assignment (Y/N), IN1-21 COB priority
     $in1Segments = '';
     $pidVal = $pdrow['pid'] ?? 0;
-    if (!empty($pidVal) && function_exists('loadPayerInfo')) {
-        $payers = loadPayerInfo($pidVal);
-        $setid = 0;
-        foreach ($payers as $payer) {
-            if (empty($payer['data']['provider'])) {
-                continue;
+    if (!empty($pidVal)) {
+        // Ensure dependencies are loaded — patient.inc.php provides getEffectiveInsurances(),
+        // gen_hl7_order.inc.php provides loadPayerInfo(). These may already be loaded but
+        // require_once is safe to call redundantly.
+        if (!function_exists('getEffectiveInsurances')) {
+            require_once($GLOBALS['srcdir'] . '/patient.inc.php');
+        }
+
+        try {
+            if (function_exists('loadPayerInfo')) {
+                $payers = loadPayerInfo($pidVal);
+                $setid = 0;
+                foreach ($payers as $payer) {
+                    if (empty($payer['data']['provider'])) {
+                        continue;
+                    }
+                    $payerObj = $payer['object'];
+                    $payerAddr = $payerObj->get_address();
+                    // IN1-20: Map accept_assignment (TRUE → Y, FALSE → N)
+                    $acceptAssign = '';
+                    $rawAssign = $payer['data']['accept_assignment'] ?? '';
+                    if (strtoupper($rawAssign) === 'TRUE') {
+                        $acceptAssign = 'Y';
+                    } elseif (strtoupper($rawAssign) === 'FALSE') {
+                        $acceptAssign = 'N';
+                    }
+                    // IN1-17: Numeric relationship code per eCW Appendix 2.3
+                    $relCode = function_exists('hl7RelationCode')
+                        ? hl7RelationCode($payer['data']['subscriber_relationship'] ?? '')
+                        : '1';
+                    $in1Segments .= "IN1" .
+                        $d1 . ++$setid .
+                        $d1 .
+                        $d1 . hl7Text($payer['company']['id']) .
+                        $d1 . hl7Text($payer['company']['name']) .
+                        $d1 . hl7Text($payerAddr->get_line1()) .
+                            $d2 . hl7Text($payerAddr->get_line2()) .
+                            $d2 . hl7Text($payerAddr->get_city()) .
+                            $d2 . hl7Text($payerAddr->get_state()) .
+                            $d2 . hl7Zip($payerAddr->get_zip()) .
+                        $d1 .
+                        $d1 . (function_exists('hl7PhoneDigits') ? hl7PhoneDigits($payerObj->get_phone()) : '') .
+                        $d1 . hl7Text($payer['data']['group_number'] ?? '') .
+                        $d1 . hl7Text($payer['data']['plan_name'] ?? '') .
+                        $d1 . $d1 .
+                        $d1 . hl7Date($payer['data']['date'] ?? '') .
+                        $d1 . hl7Date($payer['data']['date_end'] ?? '') .
+                        $d1 .
+                        $d1 . hl7Text($payer['data']['policy_type'] ?? '') .
+                        $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .
+                            $d2 . hl7Text($payer['data']['subscriber_fname'] ?? '') .
+                            $d2 . hl7Text($payer['data']['subscriber_mname'] ?? '') .
+                        $d1 . $relCode .
+                        $d1 . hl7Date($payer['data']['subscriber_DOB'] ?? '') .
+                        $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') .
+                            $d2 . $d2 . hl7Text($payer['data']['subscriber_city'] ?? '') .
+                            $d2 . hl7Text($payer['data']['subscriber_state'] ?? '') .
+                            $d2 . hl7Zip($payer['data']['subscriber_postal_code'] ?? '') .
+                        $d1 . $acceptAssign .
+                        $d1 . $setid .
+                        str_repeat($d1, 14) .
+                        $d1 . hl7Text($payer['data']['policy_number'] ?? '') .
+                        str_repeat($d1, 6) .
+                        $d1 . hl7Sex($payer['data']['subscriber_sex'] ?? '') .
+                        $d0;
+                }
             }
-            $payerObj = $payer['object'];
-            $payerAddr = $payerObj->get_address();
-            // IN1-20: Map accept_assignment (TRUE → Y, FALSE → N)
-            $acceptAssign = '';
-            $rawAssign = $payer['data']['accept_assignment'] ?? '';
-            if (strtoupper($rawAssign) === 'TRUE') {
-                $acceptAssign = 'Y';
-            } elseif (strtoupper($rawAssign) === 'FALSE') {
-                $acceptAssign = 'N';
-            }
-            // IN1-17: Numeric relationship code per eCW Appendix 2.3
-            $relCode = function_exists('hl7RelationCode')
-                ? hl7RelationCode($payer['data']['subscriber_relationship'] ?? '')
-                : '1';
-            $in1Segments .= "IN1" .
-                $d1 . ++$setid .
-                $d1 .
-                $d1 . hl7Text($payer['company']['id']) .
-                $d1 . hl7Text($payer['company']['name']) .
-                $d1 . hl7Text($payerAddr->get_line1()) .
-                    $d2 . hl7Text($payerAddr->get_line2()) .
-                    $d2 . hl7Text($payerAddr->get_city()) .
-                    $d2 . hl7Text($payerAddr->get_state()) .
-                    $d2 . hl7Zip($payerAddr->get_zip()) .
-                $d1 .
-                $d1 . (function_exists('hl7PhoneDigits') ? hl7PhoneDigits($payerObj->get_phone()) : '') .
-                $d1 . hl7Text($payer['data']['group_number'] ?? '') .
-                $d1 . hl7Text($payer['data']['plan_name'] ?? '') .
-                $d1 . $d1 .
-                $d1 . hl7Date($payer['data']['date'] ?? '') .
-                $d1 . hl7Date($payer['data']['date_end'] ?? '') .
-                $d1 .
-                $d1 . hl7Text($payer['data']['policy_type'] ?? '') .
-                $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .
-                    $d2 . hl7Text($payer['data']['subscriber_fname'] ?? '') .
-                    $d2 . hl7Text($payer['data']['subscriber_mname'] ?? '') .
-                $d1 . $relCode .
-                $d1 . hl7Date($payer['data']['subscriber_DOB'] ?? '') .
-                $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') .
-                    $d2 . $d2 . hl7Text($payer['data']['subscriber_city'] ?? '') .
-                    $d2 . hl7Text($payer['data']['subscriber_state'] ?? '') .
-                    $d2 . hl7Zip($payer['data']['subscriber_postal_code'] ?? '') .
-                $d1 . $acceptAssign .
-                $d1 . $setid .
-                str_repeat($d1, 14) .
-                $d1 . hl7Text($payer['data']['policy_number'] ?? '') .
-                str_repeat($d1, 6) .
-                $d1 . hl7Sex($payer['data']['subscriber_sex'] ?? '') .
-                $d0;
+        } catch (\Throwable $e) {
+            // loadPayerInfo or InsuranceCompany failed — log and fall through to direct SQL
+            (new \OpenEMR\Common\Logging\SystemLogger())->errorLogCaller(
+                "ADT IN1 build: loadPayerInfo failed, falling back to direct SQL",
+                ['error' => $e->getMessage(), 'pid' => $pidVal]
+            );
+            $in1Segments = '';
+        }
+
+        // Fallback: if loadPayerInfo() returned no IN1 segments (function missing,
+        // class error, empty result, or include issue), build IN1 from raw SQL data.
+        if (empty($in1Segments)) {
+            $in1Segments = adt_build_in1_from_sql($pidVal, $d0, $d1, $d2);
         }
     }
 
@@ -929,4 +953,113 @@ function build_dft_placeholders($pdrow, $pprow, $encrow, $urow, $charges, $today
         '{sys.msgid}'     => $msgid,
         '{sys.date}'      => date('Ymd', $today),
     );
+}
+
+/**
+ * Fallback: build IN1 segments directly from SQL when loadPayerInfo() is
+ * unavailable or returns no data.  Queries insurance_data and insurance_companies
+ * tables directly, bypassing the InsuranceCompany ORM object chain.
+ *
+ * @param  int    $pid  Patient ID
+ * @param  string $d0   Segment terminator (\r)
+ * @param  string $d1   Field separator (|)
+ * @param  string $d2   Component separator (^)
+ * @return string       IN1 segment(s) or empty string
+ */
+function adt_build_in1_from_sql($pid, $d0, $d1, $d2)
+{
+    $in1 = '';
+    $setid = 0;
+
+    // Query all insurance_data for this patient (no date filter — get everything)
+    $insRows = sqlStatement(
+        "SELECT id.*, ic.name AS company_name, ic.cms_id, " .
+        "a.line1, a.line2, a.city, a.state, a.zip " .
+        "FROM insurance_data id " .
+        "LEFT JOIN insurance_companies ic ON ic.id = id.provider " .
+        "LEFT JOIN addresses a ON a.foreign_id = ic.id " .
+        "WHERE id.pid = ? AND id.provider IS NOT NULL AND id.provider != '' AND id.provider != '0' " .
+        "ORDER BY FIELD(id.type, 'primary', 'secondary', 'tertiary'), id.date DESC",
+        [$pid]
+    );
+
+    // Track which types we've already emitted (only emit the latest per type)
+    $emitted = [];
+    while ($row = sqlFetchArray($insRows)) {
+        $type = $row['type'] ?? '';
+        if (isset($emitted[$type])) {
+            continue;
+        }
+        $emitted[$type] = true;
+
+        // IN1-20: Map accept_assignment (TRUE -> Y, FALSE -> N)
+        $acceptAssign = '';
+        $rawAssign = $row['accept_assignment'] ?? '';
+        if (strtoupper($rawAssign) === 'TRUE') {
+            $acceptAssign = 'Y';
+        } elseif (strtoupper($rawAssign) === 'FALSE') {
+            $acceptAssign = 'N';
+        }
+
+        // IN1-17: Relationship code
+        $relCode = function_exists('hl7RelationCode')
+            ? hl7RelationCode($row['subscriber_relationship'] ?? '')
+            : '1';
+
+        // Phone digits from insurance_companies phone_numbers table
+        $companyPhone = '';
+        if (!empty($row['provider'])) {
+            $phoneRow = sqlQuery(
+                "SELECT CONCAT(area_code, prefix, number) AS phone FROM phone_numbers " .
+                "WHERE foreign_id = ? AND type = 2 LIMIT 1",
+                [$row['provider']]
+            );
+            $companyPhone = $phoneRow['phone'] ?? '';
+        }
+
+        $in1 .= "IN1" .
+            $d1 . ++$setid .
+            $d1 .
+            $d1 . hl7Text($row['provider'] ?? '') .
+            $d1 . hl7Text($row['company_name'] ?? '') .
+            $d1 . hl7Text($row['line1'] ?? '') .
+                $d2 . hl7Text($row['line2'] ?? '') .
+                $d2 . hl7Text($row['city'] ?? '') .
+                $d2 . hl7Text($row['state'] ?? '') .
+                $d2 . hl7Zip($row['zip'] ?? '') .
+            $d1 .
+            $d1 . (function_exists('hl7PhoneDigits') ? hl7PhoneDigits($companyPhone) : $companyPhone) .
+            $d1 . hl7Text($row['group_number'] ?? '') .
+            $d1 . hl7Text($row['plan_name'] ?? '') .
+            $d1 . $d1 .
+            $d1 . hl7Date($row['date'] ?? '') .
+            $d1 . hl7Date($row['date_end'] ?? '') .
+            $d1 .
+            $d1 . hl7Text($row['policy_type'] ?? '') .
+            $d1 . hl7Text($row['subscriber_lname'] ?? '') .
+                $d2 . hl7Text($row['subscriber_fname'] ?? '') .
+                $d2 . hl7Text($row['subscriber_mname'] ?? '') .
+            $d1 . $relCode .
+            $d1 . hl7Date($row['subscriber_DOB'] ?? '') .
+            $d1 . hl7Text($row['subscriber_street'] ?? '') .
+                $d2 . $d2 . hl7Text($row['subscriber_city'] ?? '') .
+                $d2 . hl7Text($row['subscriber_state'] ?? '') .
+                $d2 . hl7Zip($row['subscriber_postal_code'] ?? '') .
+            $d1 . $acceptAssign .
+            $d1 . $setid .
+            str_repeat($d1, 14) .
+            $d1 . hl7Text($row['policy_number'] ?? '') .
+            str_repeat($d1, 6) .
+            $d1 . hl7Sex($row['subscriber_sex'] ?? '') .
+            $d0;
+    }
+
+    if (!empty($in1)) {
+        (new \OpenEMR\Common\Logging\SystemLogger())->debug(
+            "ADT IN1 build: fallback SQL produced " . count($emitted) . " IN1 segment(s)",
+            ['pid' => $pid, 'types' => array_keys($emitted)]
+        );
+    }
+
+    return $in1;
 }
