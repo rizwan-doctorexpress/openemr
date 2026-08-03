@@ -281,9 +281,11 @@ function receive_hl7_adt($hl7)
                             store_hl7_insurance($patient_pid, $ins);
                         }
                     } catch (\Throwable $e) {
-                        (new SystemLogger())->errorLogCaller(
-                            "ADT IN1 processing error: " . $e->getMessage(),
-                            ['pid' => $patient_pid, 'set_id' => $in1_seg[1] ?? '?']
+                        // Log to AUDIT LOG (visible in Admin → Logs) so errors aren't invisible
+                        EventAuditLogger::instance()->newEvent(
+                            "mllp_adt_receive", "system", "", 0,
+                            "ADT IN1 ERROR for PID $patient_pid: " . $e->getMessage()
+                            . " | File: " . $e->getFile() . ":" . $e->getLine()
                         );
                     }
                 }
@@ -1202,15 +1204,12 @@ function extract_in1_insurance($in1, $d2)
  */
 function store_hl7_insurance($pid, $ins_data)
 {
-    require_once($GLOBALS['srcdir'] . '/patient.inc.php');
-
     // Map set ID → type string
     $type_map = [1 => 'primary', 2 => 'secondary', 3 => 'tertiary'];
     $type = $type_map[$ins_data['set_id']] ?? 'primary';
 
-    // ── Look up or create insurance company ──
+    // ── Step 1: Look up or create insurance company ──
     // insurance_companies.id is NOT auto-increment — must use generate_id()
-    // from the sequences table, same as InsuranceCompanyService does.
     $company_id = 0;
     $co_row = sqlQuery(
         "SELECT id FROM insurance_companies WHERE LOWER(name) = LOWER(?) AND inactive != 1 LIMIT 1",
@@ -1219,7 +1218,6 @@ function store_hl7_insurance($pid, $ins_data)
     if (!empty($co_row['id'])) {
         $company_id = (int)$co_row['id'];
     } else {
-        // Generate a proper unique ID (insurance_companies shares sequences with pharmacies)
         $company_id = generate_id();
         sqlStatement(
             "INSERT INTO insurance_companies SET id = ?, name = ?, attn = '', cms_id = '', " .
@@ -1228,12 +1226,9 @@ function store_hl7_insurance($pid, $ins_data)
             [$company_id, $ins_data['company_name']]
         );
 
-        // Store company address if available
         if (!empty($ins_data['company_address']) || !empty($ins_data['company_city'])) {
             sqlStatement(
-                "INSERT INTO addresses SET " .
-                "line1 = ?, city = ?, state = ?, zip = ?, " .
-                "foreign_id = ?",
+                "INSERT INTO addresses SET line1 = ?, city = ?, state = ?, zip = ?, foreign_id = ?",
                 [
                     $ins_data['company_address'],
                     $ins_data['company_city'],
@@ -1245,87 +1240,114 @@ function store_hl7_insurance($pid, $ins_data)
         }
     }
 
-    // ── Check for existing insurance record ──
+    // ── Step 2: Check for existing insurance record ──
     $existing = sqlQuery(
         "SELECT id FROM insurance_data WHERE pid = ? AND type = ? ORDER BY date DESC LIMIT 1",
         [$pid, $type]
     );
 
     if (!empty($existing['id'])) {
-        // Update existing insurance record
-        $update_fields = [
-            'provider'                  => $company_id,
-            'policy_number'             => $ins_data['policy_number'],
-            'group_number'              => $ins_data['group_number'],
-            'plan_name'                 => $ins_data['plan_name'],
-            'subscriber_lname'          => $ins_data['subscriber_lname'],
-            'subscriber_mname'          => $ins_data['subscriber_mname'],
-            'subscriber_fname'          => $ins_data['subscriber_fname'],
-            'subscriber_relationship'   => $ins_data['subscriber_relationship'],
-            'subscriber_street'         => $ins_data['subscriber_street'],
-            'subscriber_street_line_2'  => $ins_data['subscriber_street_line_2'],
-            'subscriber_city'           => $ins_data['subscriber_city'],
-            'subscriber_state'          => $ins_data['subscriber_state'],
-            'subscriber_postal_code'    => $ins_data['subscriber_postal_code'],
-            'subscriber_sex'            => $ins_data['subscriber_sex'],
-            'policy_type'               => $ins_data['policy_type'],
+        // ── Step 3a: Update existing record ──
+        // Use direct SQL to avoid any column-validation issues with updateInsuranceData()
+        $sets = [];
+        $binds = [];
+        $field_map = [
+            'provider'                 => $company_id,
+            'policy_number'            => $ins_data['policy_number'],
+            'subscriber_lname'         => $ins_data['subscriber_lname'],
+            'subscriber_fname'         => $ins_data['subscriber_fname'],
+            'subscriber_relationship'  => $ins_data['subscriber_relationship'],
+            'subscriber_street'        => $ins_data['subscriber_street'],
+            'subscriber_city'          => $ins_data['subscriber_city'],
+            'subscriber_state'         => $ins_data['subscriber_state'],
+            'subscriber_postal_code'   => $ins_data['subscriber_postal_code'],
+            'policy_type'              => $ins_data['policy_type'],
         ];
         if (!empty($ins_data['subscriber_DOB'])) {
-            $update_fields['subscriber_DOB'] = $ins_data['subscriber_DOB'];
+            $field_map['subscriber_DOB'] = $ins_data['subscriber_DOB'];
         }
         if (!empty($ins_data['effective_date'])) {
-            $update_fields['date'] = $ins_data['effective_date'];
+            $field_map['date'] = $ins_data['effective_date'];
         }
-        if (!empty($ins_data['effective_date_end'])) {
-            $update_fields['date_end'] = $ins_data['effective_date_end'];
+        // Only include columns that actually exist in the table
+        $existing_cols = sqlListFields('insurance_data');
+        foreach ($field_map as $col => $val) {
+            if ($val !== '' && $val !== null && in_array($col, $existing_cols)) {
+                $sets[] = "`$col` = ?";
+                $binds[] = $val;
+            }
         }
-        // Remove empty values to avoid overwriting existing data with blanks
-        $update_fields = array_filter($update_fields, function ($v) {
-            return $v !== '' && $v !== null;
-        });
-        updateInsuranceData($existing['id'], $update_fields);
-    } else {
-        // Create new insurance record
-        newInsuranceData(
-            $pid,
-            $type,
-            $company_id,
-            $ins_data['policy_number'],
-            $ins_data['group_number'],
-            $ins_data['plan_name'],
-            $ins_data['subscriber_lname'],
-            $ins_data['subscriber_mname'],
-            $ins_data['subscriber_fname'],
-            $ins_data['subscriber_relationship'],
-            '',  // subscriber_ss
-            !empty($ins_data['subscriber_DOB']) ? $ins_data['subscriber_DOB'] : null,
-            $ins_data['subscriber_street'],
-            $ins_data['subscriber_postal_code'],
-            $ins_data['subscriber_city'],
-            $ins_data['subscriber_state'],
-            '',  // subscriber_country
-            '',  // subscriber_phone
-            '',  // subscriber_employer
-            '',  // subscriber_employer_street
-            '',  // subscriber_employer_city
-            '',  // subscriber_employer_postal_code
-            '',  // subscriber_employer_state
-            '',  // subscriber_employer_country
-            '',  // copay
-            $ins_data['subscriber_sex'],
-            !empty($ins_data['effective_date']) ? $ins_data['effective_date'] : null,
-            'TRUE', // accept_assignment
-            $ins_data['policy_type'] ?? '',
-            !empty($ins_data['effective_date_end']) ? $ins_data['effective_date_end'] : null
-        );
-
-        // newInsuranceData() doesn't have a param for subscriber_street_line_2,
-        // so update it with a direct SQL UPDATE on the just-inserted record.
-        if (!empty($ins_data['subscriber_street_line_2'])) {
+        // These columns may or may not exist depending on SQL patches
+        $optional_fields = [
+            'group_number'            => $ins_data['group_number'],
+            'plan_name'               => $ins_data['plan_name'],
+            'subscriber_mname'        => $ins_data['subscriber_mname'],
+            'subscriber_sex'          => $ins_data['subscriber_sex'],
+            'subscriber_street_line_2' => $ins_data['subscriber_street_line_2'],
+            'date_end'                => !empty($ins_data['effective_date_end']) ? $ins_data['effective_date_end'] : null,
+        ];
+        foreach ($optional_fields as $col => $val) {
+            if ($val !== '' && $val !== null && in_array($col, $existing_cols)) {
+                $sets[] = "`$col` = ?";
+                $binds[] = $val;
+            }
+        }
+        if (!empty($sets)) {
+            $binds[] = $existing['id'];
             sqlStatement(
-                "UPDATE insurance_data SET subscriber_street_line_2 = ? " .
-                "WHERE pid = ? AND type = ? ORDER BY date DESC LIMIT 1",
-                [$ins_data['subscriber_street_line_2'], $pid, $type]
+                "UPDATE insurance_data SET " . implode(', ', $sets) . " WHERE id = ?",
+                $binds
+            );
+        }
+    } else {
+        // ── Step 3b: Insert new record ──
+        // Use direct SQL INSERT with only columns that exist in the table
+        $existing_cols = sqlListFields('insurance_data');
+        $cols = [];
+        $placeholders = [];
+        $binds = [];
+
+        $core_fields = [
+            'type'                     => $type,
+            'provider'                 => $company_id,
+            'pid'                      => $pid,
+            'policy_number'            => $ins_data['policy_number'],
+            'subscriber_lname'         => $ins_data['subscriber_lname'],
+            'subscriber_fname'         => $ins_data['subscriber_fname'],
+            'subscriber_relationship'  => $ins_data['subscriber_relationship'],
+            'subscriber_ss'            => '',
+            'subscriber_DOB'           => !empty($ins_data['subscriber_DOB']) ? $ins_data['subscriber_DOB'] : null,
+            'subscriber_street'        => $ins_data['subscriber_street'],
+            'subscriber_postal_code'   => $ins_data['subscriber_postal_code'],
+            'subscriber_city'          => $ins_data['subscriber_city'],
+            'subscriber_state'         => $ins_data['subscriber_state'],
+            'subscriber_country'       => '',
+            'subscriber_phone'         => '',
+            'subscriber_employer'      => '',
+            'copay'                    => '',
+            'date'                     => !empty($ins_data['effective_date']) ? $ins_data['effective_date'] : null,
+            'accept_assignment'        => 'TRUE',
+            'policy_type'              => $ins_data['policy_type'] ?? '',
+            'group_number'             => $ins_data['group_number'],
+            'plan_name'                => $ins_data['plan_name'],
+            'subscriber_mname'         => $ins_data['subscriber_mname'],
+            'subscriber_sex'           => $ins_data['subscriber_sex'],
+            'subscriber_street_line_2' => $ins_data['subscriber_street_line_2'],
+            'date_end'                 => !empty($ins_data['effective_date_end']) ? $ins_data['effective_date_end'] : null,
+        ];
+
+        foreach ($core_fields as $col => $val) {
+            if (in_array($col, $existing_cols)) {
+                $cols[] = "`$col`";
+                $placeholders[] = '?';
+                $binds[] = $val;
+            }
+        }
+
+        if (!empty($cols)) {
+            sqlInsert(
+                "INSERT INTO insurance_data (" . implode(', ', $cols) . ") VALUES (" . implode(', ', $placeholders) . ")",
+                $binds
             );
         }
     }
@@ -1335,7 +1357,7 @@ function store_hl7_insurance($pid, $ins_data)
         "system",
         "",
         1,
-        "ADT IN1 processed - $type insurance for PID: $pid, company: {$ins_data['company_name']}" .
+        "ADT IN1 stored - $type insurance for PID: $pid, company: {$ins_data['company_name']}" .
         (!empty($ins_data['policy_number']) ? ", policy: {$ins_data['policy_number']}" : "")
     );
 }
