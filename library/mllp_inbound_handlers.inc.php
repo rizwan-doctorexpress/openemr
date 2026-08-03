@@ -292,6 +292,7 @@ function receive_hl7_adt($hl7)
             }
 
             // PD1 → Primary Care Provider assignment
+            $pd1_data = [];
             if (!empty($segments['PD1'])) {
                 $pd1_data = extract_pd1_data($segments['PD1'][0], $d2);
                 if (!empty($pd1_data)) {
@@ -310,6 +311,35 @@ function receive_hl7_adt($hl7)
                         "mllp_adt_receive", "system", "", 1,
                         "ADT PD1 processed - Provider assigned for PID: $patient_pid"
                     );
+                }
+            }
+
+            // PV1 → Attending/Referring provider + Facility assignment
+            if (!empty($segments['PV1'])) {
+                $pv1_updates = extract_pv1_provider_facility($segments['PV1'][0], $d2);
+                if (!empty($pv1_updates)) {
+                    // If PD1 already set providerID, don't overwrite with PV1 attending
+                    if (!empty($pd1_data['providerID'])) {
+                        unset($pv1_updates['providerID']);
+                    }
+                    if (!empty($pv1_updates)) {
+                        $pv1_fields = [];
+                        $pv1_binds = [];
+                        foreach ($pv1_updates as $col => $val) {
+                            $pv1_fields[] = "$col = ?";
+                            $pv1_binds[] = $val;
+                        }
+                        $pv1_binds[] = $patient_pid;
+                        sqlStatement(
+                            "UPDATE patient_data SET " . implode(', ', $pv1_fields) . ", date = NOW() WHERE pid = ?",
+                            $pv1_binds
+                        );
+                        $assigned = implode(', ', array_keys($pv1_updates));
+                        EventAuditLogger::instance()->newEvent(
+                            "mllp_adt_receive", "system", "", 1,
+                            "ADT PV1 processed - Updated [$assigned] for PID: $patient_pid"
+                        );
+                    }
                 }
             }
         }
@@ -1386,6 +1416,74 @@ function extract_pd1_data($pd1, $d2)
     }
 
     return [];
+}
+
+/**
+ * Extract provider and facility from a PV1 segment for ADT processing.
+ *
+ * PV1 layout (eCW format):
+ *   PV1-3:  Assigned Patient Location (id^name — facility)
+ *   PV1-7:  Attending Doctor (NPI^Last^First^MI^Prefix^Suffix^Degree)
+ *   PV1-8:  Referring Doctor (NPI^Last^First^MI^Prefix^Suffix^Degree)
+ *
+ * Returns column→value pairs for patient_data:
+ *   providerID     → from PV1-7 (attending doctor)
+ *   ref_providerID → from PV1-8 (referring doctor)
+ *   care_team_facility → from PV1-3 (facility)
+ *
+ * Auto-creates providers/facilities via ensureProviderExists/ensureFacilityExists
+ * if they don't exist in the database.
+ *
+ * @param  array  $pv1  PV1 segment fields
+ * @param  string $d2   Component delimiter (^)
+ * @return array        Column→value pairs for patient_data update, or empty
+ */
+function extract_pv1_provider_facility($pv1, $d2)
+{
+    $updates = [];
+
+    // PV1-7: Attending Doctor → patient_data.providerID
+    $att_parts = explode($d2, $pv1[7] ?? '');
+    $att_npi   = trim($att_parts[0] ?? '');
+    $att_lname = trim($att_parts[1] ?? '');
+    $att_fname = trim($att_parts[2] ?? '');
+    $att_mname = trim($att_parts[3] ?? '');
+    if (!empty($att_npi) || !empty($att_lname)) {
+        $att_id = ensureProviderExists($att_npi, $att_lname, $att_fname, $att_mname);
+        if ($att_id > 0) {
+            $updates['providerID'] = $att_id;
+        }
+    }
+
+    // PV1-8: Referring Doctor → patient_data.ref_providerID
+    $ref_parts = explode($d2, $pv1[8] ?? '');
+    $ref_npi   = trim($ref_parts[0] ?? '');
+    $ref_lname = trim($ref_parts[1] ?? '');
+    $ref_fname = trim($ref_parts[2] ?? '');
+    $ref_mname = trim($ref_parts[3] ?? '');
+    if (!empty($ref_npi) || !empty($ref_lname)) {
+        $ref_id = ensureProviderExists($ref_npi, $ref_lname, $ref_fname, $ref_mname);
+        if ($ref_id > 0) {
+            $updates['ref_providerID'] = $ref_id;
+        }
+    }
+
+    // PV1-3: Assigned Patient Location → patient_data.care_team_facility
+    // eCW format: id^name — stored as pipe-separated facility IDs in patient_data
+    $loc_parts     = explode($d2, $pv1[3] ?? '');
+    $facility_name = trim($loc_parts[1] ?? '');
+    if (empty($facility_name)) {
+        // Some systems put the name in the first component
+        $facility_name = trim($loc_parts[0] ?? '');
+    }
+    if (!empty($facility_name)) {
+        $fac_id = ensureFacilityExists($facility_name);
+        if ($fac_id > 0) {
+            $updates['care_team_facility'] = (string)$fac_id;
+        }
+    }
+
+    return $updates;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
