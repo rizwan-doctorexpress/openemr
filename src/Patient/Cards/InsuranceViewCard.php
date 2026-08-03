@@ -74,8 +74,10 @@ class InsuranceViewCard extends CardModel
         $dispatchResult = $this->getEventDispatcher()->dispatch(new RenderEvent(self::CARD_ID), RenderEvent::EVENT_HANDLE);
         $templateVars['prependedInjection'] = $dispatchResult->getPrependedInjection();
         $templateVars['appendedInjection'] = $dispatchResult->getAppendedInjection();
-        $templateVars['ins'] = $this->getInsuranceData();
+        $insuranceData = $this->getInsuranceData();
+        $templateVars['ins'] = $insuranceData;
         $templateVars['types'] = ['primary', 'secondary', 'tertiary'];
+        $templateVars['allInsurances'] = $this->flattenInsuranceData($insuranceData);
         $templateVars['eligibility'] = $this->getEligibilityOutput();
         return $templateVars;
     }
@@ -160,6 +162,26 @@ class InsuranceViewCard extends CardModel
             $row['subscriber_full_name'] = ' '; // str_replace("%mname%", $mname, "{$row['subscriber_fname']} %mname% {$row['subscriber_lname']}");
         }
         return $row;
+    }
+
+    private function flattenInsuranceData(array $policiesByType): array
+    {
+        $badgeMap = [
+            'primary' => ['class' => 'primary', 'label' => xl('P')],
+            'secondary' => ['class' => 'success', 'label' => xl('S')],
+            'tertiary' => ['class' => 'warning', 'label' => xl('T')],
+        ];
+        $flat = [];
+        foreach ($policiesByType as $type => $data) {
+            $current = $data['current'] ?? null;
+            if ($current) {
+                $current['type'] = $type;
+                $current['badgeClass'] = $badgeMap[$type]['class'] ?? 'secondary';
+                $current['typeLabel'] = $badgeMap[$type]['label'] ?? ucfirst($type);
+                $flat[] = $current;
+            }
+        }
+        return $flat;
     }
 
     private function getEligibilityOutput()

@@ -1215,7 +1215,7 @@ function store_hl7_insurance($pid, $ins_data)
         "SELECT id FROM insurance_companies WHERE LOWER(name) = LOWER(?) AND inactive != 1 LIMIT 1",
         [$ins_data['company_name']]
     );
-    if (!empty($co_row['id'])) {
+    if ($co_row !== false && $co_row['id'] !== null) {
         $company_id = (int)$co_row['id'];
     } else {
         $company_id = generate_id();
