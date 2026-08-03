@@ -1136,21 +1136,17 @@ function extract_in1_insurance($in1, $d2)
     $subscriber_state       = mllp_hl7_decode($sub_addr[3] ?? '');
     $subscriber_postal_code = mllp_hl7_decode($sub_addr[4] ?? '');
 
-    // IN1-15: Plan Type (CI=Commercial, MB=Medicare Part B, MC=Medicaid, etc.)
+    // IN1-15: eCW Plan Type (CI=Commercial, HM=HMO, MB=Medicare Part B, MC=Medicaid, ...).
+    // OpenEMR's insurance_data.policy_type is a DIFFERENT code set — the 837p Medicare
+    // secondary-payer codes ('', '12'..'47') listed in OpenEMR\Billing\InsurancePolicyTypes.
+    // Storing eCW's code (or a text label like "commercial") makes the value unresolvable in
+    // the insurance UI and sends garbage back out on the next ADT, so only map the eCW plan
+    // types that have a genuine OpenEMR equivalent and leave the rest blank.
     $plan_type_raw = strtoupper(trim($in1[15] ?? ''));
     $policy_type_map = [
-        'CI' => 'commercial',
-        'HM' => 'hmo',
-        'PP' => 'ppo',
-        'MB' => 'medicare',
-        'MA' => 'medicare',
-        'MC' => 'medicaid',
-        'CH' => 'champus',
-        'VA' => 'va',
-        'WC' => 'workers_comp',
-        'OF' => 'other_feca',
-        'TV' => 'feca',
-        'SP' => '',
+        'WC' => '15',   // Workers' Compensation
+        'OF' => '16',   // Public Health Service or other federal agency
+        'VA' => '42',   // Veteran's Administration
     ];
     $policy_type = $policy_type_map[$plan_type_raw] ?? '';
 

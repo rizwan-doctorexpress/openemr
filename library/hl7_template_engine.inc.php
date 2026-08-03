@@ -562,10 +562,19 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
                     $relCode = function_exists('hl7RelationCode')
                         ? hl7RelationCode($payer['data']['subscriber_relationship'] ?? '')
                         : '1';
+                    // IN1-16 is REQUIRED by eCW — fall back to the patient name when the
+                    // policy carries no subscriber name (normal for "self" policies).
+                    $insuredName = adt_in1_insured_name($payer['data'] ?? [], $pdrow, $d2);
+                    adt_in1_warn_missing_required(
+                        $pidVal,
+                        $payer['company']['name'] ?? '',
+                        $payer['data']['policy_number'] ?? '',
+                        $insuredName
+                    );
                     $in1Segments .= "IN1" .
                         $d1 . ++$setid .
                         $d1 .
-                        $d1 . hl7Text($payer['company']['id']) .
+                        $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) .
                         $d1 . hl7Text($payer['company']['name']) .
                         $d1 . hl7Text($payerAddr->get_line1()) .
                             $d2 . hl7Text($payerAddr->get_line2()) .
@@ -580,10 +589,8 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
                         $d1 . hl7Date($payer['data']['date'] ?? '') .
                         $d1 . hl7Date($payer['data']['date_end'] ?? '') .
                         $d1 .
-                        $d1 . hl7Text($payer['data']['policy_type'] ?? '') .
-                        $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .
-                            $d2 . hl7Text($payer['data']['subscriber_fname'] ?? '') .
-                            $d2 . hl7Text($payer['data']['subscriber_mname'] ?? '') .
+                        $d1 . adt_in1_plan_type_code($payer['data']['policy_type'] ?? '') .
+                        $d1 . $insuredName .
                         $d1 . $relCode .
                         $d1 . hl7Date($payer['data']['subscriber_DOB'] ?? '') .
                         $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') .
@@ -956,6 +963,143 @@ function build_dft_placeholders($pdrow, $pprow, $encrow, $urow, $charges, $today
 }
 
 /**
+ * IN1-16 (Name of Insured) — "Last^First^MI".
+ *
+ * Per the eCW ADT Inbound spec IN1.16 is REQUIRED, and eCW silently discards the entire
+ * IN1 segment when it arrives blank (the insurance never appears on the eCW patient).
+ * OpenEMR routinely leaves subscriber_lname/subscriber_fname empty — for a "self" policy
+ * the subscriber *is* the patient — so fall back to the patient's own name rather than
+ * emitting an empty "^^".
+ *
+ * @param  array  $ins    Insurance row (subscriber_lname / _fname / _mname)
+ * @param  array  $pdrow  Patient row (lname / fname / mname)
+ * @param  string $d2     Component separator (^)
+ * @return string         Last^First^MI
+ */
+function adt_in1_insured_name(array $ins, array $pdrow, $d2)
+{
+    $lname = trim((string)($ins['subscriber_lname'] ?? ''));
+    $fname = trim((string)($ins['subscriber_fname'] ?? ''));
+    $mname = trim((string)($ins['subscriber_mname'] ?? ''));
+
+    if ($lname === '' && $fname === '') {
+        $lname = (string)($pdrow['lname'] ?? '');
+        $fname = (string)($pdrow['fname'] ?? '');
+        $mname = (string)($pdrow['mname'] ?? '');
+    }
+
+    return hl7Text($lname) . $d2 . hl7Text($fname) . $d2 . hl7Text($mname);
+}
+
+/**
+ * IN1-3 (Insurance Company ID) — the payer's *external* id.
+ *
+ * The eCW spec calls this the "insurance mnemonic (external insurance ID)" and marks it
+ * REQUIRED: eCW resolves the policy against its own insurance master with it. OpenEMR's
+ * internal insurance_companies.id is meaningless to eCW, so prefer the payer id an admin
+ * has recorded (cms_id, then the X12 receiver id) and only fall back to the internal id so
+ * the required field is never empty.
+ *
+ * @param  int|string $companyId  insurance_companies.id
+ * @return string                 External payer id, or the internal id as a last resort
+ */
+function adt_in1_external_ins_id($companyId)
+{
+    if (empty($companyId)) {
+        return '';
+    }
+
+    $row = sqlQuery(
+        "SELECT cms_id, x12_receiver_id FROM insurance_companies WHERE id = ?",
+        [$companyId]
+    );
+    foreach (['cms_id', 'x12_receiver_id'] as $col) {
+        $val = trim((string)($row[$col] ?? ''));
+        if ($val !== '') {
+            return $val;
+        }
+    }
+
+    return (string)$companyId;
+}
+
+/**
+ * IN1-15 (Plan Type) — eCW "plan type or source of payment" code.
+ *
+ * eCW expects its own code set (CI, HM, PP, MB, MC, WC, ...). OpenEMR's
+ * insurance_data.policy_type is a *different* code set — the 837p Medicare
+ * secondary-payer codes ('', '12'..'47') — so passing it through verbatim sends eCW a
+ * value it cannot interpret. Emit a value only when it is already an eCW code, when it
+ * maps cleanly from OpenEMR's code set, or when it is one of the legacy text values that
+ * an earlier build of the inbound parser wrote into this column.
+ *
+ * @param  string $policyType  insurance_data.policy_type
+ * @return string              eCW plan type code, or '' when not expressible
+ */
+function adt_in1_plan_type_code($policyType)
+{
+    $val = strtoupper(trim((string)$policyType));
+    if ($val === '') {
+        return '';
+    }
+
+    // Already an eCW plan type code — pass through.
+    if (in_array($val, ['CI', 'HM', 'PP', 'MB', 'MA', 'MC', 'CH', 'VA', 'WC', 'OF', 'TV'], true)) {
+        return $val;
+    }
+
+    $map = [
+        // OpenEMR 837p Medicare secondary-payer codes with an eCW equivalent
+        '15'           => 'WC',   // Workers' Compensation
+        '42'           => 'VA',   // Veteran's Administration
+        '16'           => 'OF',   // Public Health Service / other federal agency
+        // Legacy text values written by earlier inbound IN1 parsing
+        'COMMERCIAL'   => 'CI',
+        'HMO'          => 'HM',
+        'PPO'          => 'PP',
+        'MEDICARE'     => 'MB',
+        'MEDICAID'     => 'MC',
+        'CHAMPUS'      => 'CH',
+        'VA'           => 'VA',
+        'WORKERS_COMP' => 'WC',
+        'OTHER_FECA'   => 'OF',
+        'FECA'         => 'TV',
+    ];
+
+    return $map[$val] ?? '';
+}
+
+/**
+ * Log the eCW-REQUIRED IN1 fields that we are about to send empty.
+ *
+ * eCW drops the insurance without reporting an error, so without this the only symptom is
+ * "Insurance (0)" on the eCW patient with a Success status on our side.
+ *
+ * @param  int    $pid           Patient ID
+ * @param  string $companyName   Insurance company name (IN1-4)
+ * @param  string $policyNumber  Policy / subscriber number (IN1-36)
+ * @param  string $insuredName   Assembled IN1-16 value (Last^First^MI)
+ */
+function adt_in1_warn_missing_required($pid, $companyName, $policyNumber, $insuredName)
+{
+    $missing = [];
+    if (trim((string)$policyNumber) === '') {
+        $missing[] = 'IN1-36 policy/subscriber number';
+    }
+    if (trim(str_replace('^', '', (string)$insuredName)) === '') {
+        $missing[] = 'IN1-16 name of insured';
+    }
+    if (empty($missing)) {
+        return;
+    }
+
+    (new \OpenEMR\Common\Logging\SystemLogger())->warning(
+        "ADT IN1: required field(s) empty — eCW will discard this insurance: " . implode(', ', $missing),
+        ['pid' => $pid, 'company' => $companyName]
+    );
+}
+
+/**
  * Fallback: build IN1 segments directly from SQL when loadPayerInfo() is
  * unavailable or returns no data.  Queries insurance_data and insurance_companies
  * tables directly, bypassing the InsuranceCompany ORM object chain.
@@ -970,6 +1114,9 @@ function adt_build_in1_from_sql($pid, $d0, $d1, $d2)
 {
     $in1 = '';
     $setid = 0;
+
+    // Patient name backs the REQUIRED IN1-16 when the policy has no subscriber name
+    $pdrow = sqlQuery("SELECT lname, fname, mname FROM patient_data WHERE pid = ?", [$pid]) ?: [];
 
     // Query all insurance_data for this patient (no date filter — get everything)
     $insRows = sqlStatement(
@@ -1017,10 +1164,20 @@ function adt_build_in1_from_sql($pid, $d0, $d1, $d2)
             $companyPhone = $phoneRow['phone'] ?? '';
         }
 
+        // IN1-16 is REQUIRED by eCW — fall back to the patient name when the policy
+        // carries no subscriber name (normal for "self" policies).
+        $insuredName = adt_in1_insured_name($row, $pdrow, $d2);
+        adt_in1_warn_missing_required(
+            $pid,
+            $row['company_name'] ?? '',
+            $row['policy_number'] ?? '',
+            $insuredName
+        );
+
         $in1 .= "IN1" .
             $d1 . ++$setid .
             $d1 .
-            $d1 . hl7Text($row['provider'] ?? '') .
+            $d1 . hl7Text(adt_in1_external_ins_id($row['provider'] ?? '')) .
             $d1 . hl7Text($row['company_name'] ?? '') .
             $d1 . hl7Text($row['line1'] ?? '') .
                 $d2 . hl7Text($row['line2'] ?? '') .
@@ -1035,10 +1192,8 @@ function adt_build_in1_from_sql($pid, $d0, $d1, $d2)
             $d1 . hl7Date($row['date'] ?? '') .
             $d1 . hl7Date($row['date_end'] ?? '') .
             $d1 .
-            $d1 . hl7Text($row['policy_type'] ?? '') .
-            $d1 . hl7Text($row['subscriber_lname'] ?? '') .
-                $d2 . hl7Text($row['subscriber_fname'] ?? '') .
-                $d2 . hl7Text($row['subscriber_mname'] ?? '') .
+            $d1 . adt_in1_plan_type_code($row['policy_type'] ?? '') .
+            $d1 . $insuredName .
             $d1 . $relCode .
             $d1 . hl7Date($row['subscriber_DOB'] ?? '') .
             $d1 . hl7Text($row['subscriber_street'] ?? '') .

@@ -277,10 +277,19 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
             } elseif (strtoupper($rawAssign) === 'FALSE') {
                 $acceptAssign = 'N';
             }
+            // IN1-16 is REQUIRED by eCW — fall back to the patient name when the policy
+            // carries no subscriber name (normal for "self" policies).
+            $insuredName = adt_in1_insured_name($payer['data'] ?? [], $pdrow, $d2);
+            adt_in1_warn_missing_required(
+                $pid,
+                $payer['company']['name'] ?? '',
+                $payer['data']['policy_number'] ?? '',
+                $insuredName
+            );
             $out .= "IN1" .
                 $d1 . ++$setid .                                    // IN1-1: Set ID
                 $d1 .                                                // IN1-2: Insurance Plan ID (N)
-                $d1 . hl7Text($payer['company']['id']) .             // IN1-3: Insurance Company ID
+                $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) . // IN1-3: external payer id
                 $d1 . hl7Text($payer['company']['name']) .           // IN1-4: Insurance Company Name
                 $d1 . hl7Text($payer_address->get_line1()) .         // IN1-5: Company Address (Add1^Add2^City^State^ZIP)
                     $d2 . hl7Text($payer_address->get_line2()) .
@@ -295,10 +304,8 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
                 $d1 . hl7Date($payer['data']['date'] ?? '') .        // IN1-12: Effective Date
                 $d1 . hl7Date($payer['data']['date_end'] ?? '') .    // IN1-13: Expiration Date
                 $d1 .                                                // IN1-14: Authorization Info (N)
-                $d1 . hl7Text($payer['data']['policy_type'] ?? '') . // IN1-15: Plan Type
-                $d1 . hl7Text($payer['data']['subscriber_lname'] ?? '') .  // IN1-16: Subscriber Name (Last^First^MI)
-                    $d2 . hl7Text($payer['data']['subscriber_fname'] ?? '') .
-                    $d2 . hl7Text($payer['data']['subscriber_mname'] ?? '') .
+                $d1 . adt_in1_plan_type_code($payer['data']['policy_type'] ?? '') . // IN1-15: Plan Type (eCW code set)
+                $d1 . $insuredName .                                 // IN1-16: Name of Insured (Last^First^MI)
                 $d1 . hl7RelationCode($payer['data']['subscriber_relationship'] ?? '') . // IN1-17: Relationship (numeric per Appendix 2.3)
                 $d1 . hl7Date($payer['data']['subscriber_DOB'] ?? '') . // IN1-18: Subscriber DOB
                 $d1 . hl7Text($payer['data']['subscriber_street'] ?? '') . // IN1-19: Subscriber Address (Add1^Add2^City^State^ZIP)

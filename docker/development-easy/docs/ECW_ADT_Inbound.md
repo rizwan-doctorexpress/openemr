@@ -186,6 +186,51 @@ PV1|1||TESTL^TESTLOCATION||||1234567890^Willis^Sam,M|7489456312^Test^Test^Test|7
 
 ---
 
+### IN1 - Insurance (Aug 3, 2026)
+
+One IN1 per insurance with a payer assigned, renumbered contiguously in `primary → secondary → tertiary`
+order (IN1-1 is eCW's insurance *priority*, so a self-pay primary is skipped and the next tier becomes `1`).
+
+| Field | Position | eCW Spec | Required | Our Value | Notes |
+|-------|----------|----------|----------|-----------|-------|
+| Sequence Number | IN1.01 | 1, 2, 3 | **R** | `1`..`n` | Insurance priority, contiguous |
+| Insurance Plan ID | IN1.02 | Not supported | N | (empty) | |
+| Insurance Company ID | IN1.03 | Insurance mnemonic (external insurance ID) | **R** | `insurance_companies.cms_id` → `x12_receiver_id` → internal `id` | See "Payer ID mapping" below |
+| Company Name | IN1.04 | Name of the insurance company | **R** | `insurance_companies.name` | |
+| Company Address | IN1.05 | `Addr1^Addr2^City^State^ZIP` | O | From `addresses` | |
+| Company Phone | IN1.07 | Digits only | O | From `phone_numbers` | |
+| Group Number | IN1.08 | Group number | O | `insurance_data.group_number` | |
+| Group Name | IN1.09 | Group name | O | `insurance_data.plan_name` | |
+| Plan Effective Date | IN1.12 | `YYYYMMDD` | O | `insurance_data.date` | |
+| Plan Expiration Date | IN1.13 | `YYYYMMDD` | O | `insurance_data.date_end` | |
+| Plan Type | IN1.15 | Plan type / source of payment code | O | eCW code (`CI`, `HM`, `WC`, ...) | Mapped by `adt_in1_plan_type_code()`; blank when not expressible |
+| Name of Insured | IN1.16 | `Last^First^MI` | **R** | `subscriber_*`, **falling back to the patient's own name** | eCW discards the whole IN1 when this is blank |
+| Insured's Relationship | IN1.17 | Numeric code (Appendix 2.3) | **R** | `1` self, `2` spouse, `3` child, `18` parent, `99` other | `hl7RelationCode()` |
+| Insured's DOB | IN1.18 | `YYYYMMDD` | O | `subscriber_DOB` | |
+| Insured's Address | IN1.19 | `Addr1^Addr2^City^State^ZIP` | O | `subscriber_street/city/state/postal_code` | |
+| Assignment of Benefits | IN1.20 | `Y`/`N` | O | From `accept_assignment` | |
+| Coordination of Benefits | IN1.21 | Sequence number | O | Same as IN1-1 | |
+| Policy Number | IN1.36 | Subscriber number | **R** | `insurance_data.policy_number` | **eCW discards the IN1 when blank** |
+| Insured's Sex | IN1.43 | `M`/`F`/`U` | O | `subscriber_sex` | |
+
+**Why insurance shows as `Insurance (0)` in eCW**: eCW validates IN1-03, IN1-04, IN1-16, IN1-17 and IN1-36
+and silently drops the segment when a required field is empty — the ADT itself still ACKs as a success, so the
+only symptom is missing insurance on the eCW side. The two fields OpenEMR most often leaves blank are
+**IN1-16** (OpenEMR stores no subscriber name on "self" policies — now backfilled from the patient name) and
+**IN1-36** (no policy number entered — this is *data*, it cannot be synthesized). When a required field is
+still empty at send time, `adt_in1_warn_missing_required()` logs a warning naming the field and the payer.
+
+**Payer ID mapping**: IN1-03 must carry the payer id *eCW* knows, not OpenEMR's internal
+`insurance_companies.id`. Record eCW's insurance id in the insurance company's **CMS ID** field
+(Admin → Practice → Insurance Companies); the builders prefer `cms_id`, then `x12_receiver_id`, and only fall
+back to the internal id so this required field is never empty.
+
+**Plan type code sets do not match**: OpenEMR's `insurance_data.policy_type` holds 837p Medicare
+secondary-payer codes (`''`, `12`..`47`), *not* eCW plan types (`CI`, `HM`, `PP`, ...). IN1-15 is mapped
+through `adt_in1_plan_type_code()` and left blank when there is no equivalent.
+
+---
+
 ## Patient Identification Strategy (PID-2 / PID-3)
 
 This is critical for understanding how eCW matches patients between systems.
