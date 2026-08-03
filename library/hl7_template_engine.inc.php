@@ -573,8 +573,8 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
                     );
                     $in1Segments .= "IN1" .
                         $d1 . ++$setid .
-                        $d1 .
                         $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) .
+                        $d1 .
                         $d1 . hl7Text($payer['company']['name']) .
                         $d1 . hl7Text($payerAddr->get_line1()) .
                             $d2 . hl7Text($payerAddr->get_line2()) .
@@ -992,10 +992,10 @@ function adt_in1_insured_name(array $ins, array $pdrow, $d2)
 }
 
 /**
- * IN1-3 (Insurance Company ID) — the payer's *external* id.
+ * IN1-2 (Insurance Plan ID) — the payer's *external* id.
  *
- * The eCW spec calls this the "insurance mnemonic (external insurance ID)" and marks it
- * REQUIRED: eCW resolves the policy against its own insurance master with it. OpenEMR's
+ * eCW places the insurance company id in IN1-2 (not IN1-3). Their inbound parser
+ * resolves the policy against its own insurance master with it. OpenEMR's
  * internal insurance_companies.id is meaningless to eCW, so prefer the payer id an admin
  * has recorded (cms_id, then the X12 receiver id) and only fall back to the internal id so
  * the required field is never empty.
@@ -1176,8 +1176,8 @@ function adt_build_in1_from_sql($pid, $d0, $d1, $d2)
 
         $in1 .= "IN1" .
             $d1 . ++$setid .
-            $d1 .
             $d1 . hl7Text(adt_in1_external_ins_id($row['provider'] ?? '')) .
+            $d1 .
             $d1 . hl7Text($row['company_name'] ?? '') .
             $d1 . hl7Text($row['line1'] ?? '') .
                 $d2 . hl7Text($row['line2'] ?? '') .
