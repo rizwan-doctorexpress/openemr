@@ -1076,6 +1076,9 @@ function extract_in1_insurance($in1, $d2)
         return [];
     }
 
+    // IN1-3: Insurance Company ID (eCW's external insurance mnemonic)
+    $ecw_company_id = trim(mllp_hl7_decode($in1[3] ?? ''));
+
     // IN1-4: Insurance company name
     $company_name = mllp_hl7_decode(explode($d2, $in1[4] ?? '')[0]);
     if (empty($company_name)) {
@@ -1194,6 +1197,7 @@ function extract_in1_insurance($in1, $d2)
 
     return [
         'set_id'                    => $set_id,
+        'ecw_company_id'            => $ecw_company_id,
         'company_name'              => $company_name,
         'company_address'           => $company_address,
         'company_city'              => $company_city,
@@ -1241,15 +1245,24 @@ function store_hl7_insurance($pid, $ins_data)
         "SELECT id FROM insurance_companies WHERE LOWER(name) = LOWER(?) AND inactive != 1 LIMIT 1",
         [$ins_data['company_name']]
     );
+    $ecw_cms_id = $ins_data['ecw_company_id'] ?? '';
+
     if ($co_row !== false && $co_row['id'] !== null) {
         $company_id = (int)$co_row['id'];
+        // Update cms_id from eCW if we received one and company doesn't already have it
+        if (!empty($ecw_cms_id)) {
+            sqlStatement(
+                "UPDATE insurance_companies SET cms_id = ? WHERE id = ? AND (cms_id IS NULL OR cms_id = '')",
+                [$ecw_cms_id, $company_id]
+            );
+        }
     } else {
         $company_id = generate_id();
         sqlStatement(
-            "INSERT INTO insurance_companies SET id = ?, name = ?, attn = '', cms_id = '', " .
+            "INSERT INTO insurance_companies SET id = ?, name = ?, attn = '', cms_id = ?, " .
             "ins_type_code = 0, x12_receiver_id = '', x12_default_partner_id = 0, " .
             "inactive = 0",
-            [$company_id, $ins_data['company_name']]
+            [$company_id, $ins_data['company_name'], $ecw_cms_id]
         );
 
         if (!empty($ins_data['company_address']) || !empty($ins_data['company_city'])) {
