@@ -1208,27 +1208,28 @@ function store_hl7_insurance($pid, $ins_data)
     $type_map = [1 => 'primary', 2 => 'secondary', 3 => 'tertiary'];
     $type = $type_map[$ins_data['set_id']] ?? 'primary';
 
-    // Look up insurance company by name (case-insensitive)
+    // ── Look up or create insurance company ──
+    // insurance_companies.id is NOT auto-increment — must use generate_id()
+    // from the sequences table, same as InsuranceCompanyService does.
     $company_id = 0;
     $co_row = sqlQuery(
-        "SELECT id FROM insurance_companies WHERE name LIKE ? LIMIT 1",
+        "SELECT id FROM insurance_companies WHERE LOWER(name) = LOWER(?) AND inactive != 1 LIMIT 1",
         [$ins_data['company_name']]
     );
     if (!empty($co_row['id'])) {
         $company_id = (int)$co_row['id'];
     } else {
-        // Create new insurance company
-        $company_id = sqlInsert(
-            "INSERT INTO insurance_companies SET name = ?, attn = '', cms_id = '', " .
+        // Generate a proper unique ID (insurance_companies shares sequences with pharmacies)
+        $company_id = generate_id();
+        sqlStatement(
+            "INSERT INTO insurance_companies SET id = ?, name = ?, attn = '', cms_id = '', " .
             "ins_type_code = 0, x12_receiver_id = '', x12_default_partner_id = 0, " .
             "inactive = 0",
-            [$ins_data['company_name']]
+            [$company_id, $ins_data['company_name']]
         );
 
         // Store company address if available
         if (!empty($ins_data['company_address']) || !empty($ins_data['company_city'])) {
-            // Insurance company addresses are stored in the addresses table
-            // Use a direct insert to keep it simple for the HL7 flow
             sqlStatement(
                 "INSERT INTO addresses SET " .
                 "line1 = ?, city = ?, state = ?, zip = ?, " .
@@ -1244,7 +1245,7 @@ function store_hl7_insurance($pid, $ins_data)
         }
     }
 
-    // Check for existing insurance record
+    // ── Check for existing insurance record ──
     $existing = sqlQuery(
         "SELECT id FROM insurance_data WHERE pid = ? AND type = ? ORDER BY date DESC LIMIT 1",
         [$pid, $type]
