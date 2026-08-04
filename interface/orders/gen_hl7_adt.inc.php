@@ -301,8 +301,8 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
             );
             $out .= "IN1" .
                 $d1 . ++$setid .                                    // IN1-1: Set ID
-                $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) . // IN1-2: Insurance Plan ID (eCW outbound uses this)
-                $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) . // IN1-3: Insurance Company ID (eCW inbound validates this)
+                $d1 .                                                // IN1-2: Insurance Plan ID (N — not supported per eCW spec)
+                $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) . // IN1-3: Insurance Company ID (R — eCW validates this)
                 $d1 . hl7Text($payer['company']['name']) .           // IN1-4: Insurance Company Name
                 $d1 . hl7Text($payer_address->get_line1()) .         // IN1-5: Company Address (Add1^Add2^City^State^ZIP)
                     $d2 . hl7Text($payer_address->get_line2()) .
