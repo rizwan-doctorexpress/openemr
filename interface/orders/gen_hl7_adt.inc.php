@@ -203,6 +203,12 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
     // ---- GT1 - Guarantor ----
     // Use patient as self-guarantor (most common case)
     // Per eCW ADT Inbound spec: GT1-11 uses numeric code (1=Self per Appendix 2.3)
+    // GT1-16/17: Employer name and address from employer_data table
+    $empRow = sqlQuery(
+        "SELECT name, street, street_line_2, city, state, postal_code " .
+        "FROM employer_data WHERE pid = ? ORDER BY date DESC LIMIT 1",
+        [$pid]
+    ) ?: [];
     $out .= "GT1" .
         $d1 . "1" .                                // GT1-1: Set ID
         $d1 .                                      // GT1-2: Guarantor Number
@@ -222,6 +228,13 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
         $d1 .                                      // GT1-10: Guarantor Type
         $d1 . '1' .                                // GT1-11: Guarantor Relationship (1=Self per Appendix 2.3)
         $d1 . hl7SSNRaw($pdrow['ss'] ?? '') .      // GT1-12: Guarantor SSN
+        str_repeat($d1, 3) .                       // GT1-13, GT1-14, GT1-15 (empty)
+        $d1 . hl7Text($empRow['name'] ?? '') .     // GT1-16: Guarantor Employer Name
+        $d1 . hl7Text($empRow['street'] ?? '') .
+            $d2 . hl7Text($empRow['street_line_2'] ?? '') .
+            $d2 . hl7Text($empRow['city'] ?? '') .
+            $d2 . hl7Text($empRow['state'] ?? '') .
+            $d2 . hl7Zip($empRow['postal_code'] ?? '') . // GT1-17: Guarantor Employer Address (Add1^Add2^City^State^ZIP)
         $d0;
 
     // ---- NK1 - Next of Kin (Guardian) ----
@@ -288,8 +301,8 @@ function gen_hl7_adt($pid, $ppid, $event_type, &$out)
             );
             $out .= "IN1" .
                 $d1 . ++$setid .                                    // IN1-1: Set ID
-                $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) . // IN1-2: Insurance Plan ID (eCW company id)
-                $d1 .                                                // IN1-3: Insurance Company ID (N)
+                $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) . // IN1-2: Insurance Plan ID (eCW outbound uses this)
+                $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) . // IN1-3: Insurance Company ID (eCW inbound validates this)
                 $d1 . hl7Text($payer['company']['name']) .           // IN1-4: Insurance Company Name
                 $d1 . hl7Text($payer_address->get_line1()) .         // IN1-5: Company Address (Add1^Add2^City^State^ZIP)
                     $d2 . hl7Text($payer_address->get_line2()) .

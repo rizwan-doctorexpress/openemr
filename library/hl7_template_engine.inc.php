@@ -491,6 +491,12 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
 
     // GT1 segment (patient as self-guarantor)
     // Per eCW ADT Inbound spec: GT1-5 has Add2, GT1-7 is N, GT1-11 uses numeric code (1=Self)
+    // GT1-16/17: Employer name and address from employer_data table
+    $empRow = sqlQuery(
+        "SELECT name, street, street_line_2, city, state, postal_code " .
+        "FROM employer_data WHERE pid = ? ORDER BY date DESC LIMIT 1",
+        [$pdrow['pid'] ?? 0]
+    ) ?: [];
     $gt1Segment = "GT1{$d1}1{$d1}{$d1}" .
         hl7Text($pdrow['lname'] ?? '') . $d2 . hl7Text($pdrow['fname'] ?? '') . $d2 . hl7Text($pdrow['mname'] ?? '') .
         "{$d1}{$d1}" .
@@ -499,7 +505,11 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
         $d1 .
         $d1 . hl7Date($pdrow['DOB'] ?? '') .
         $d1 . hl7Sex($pdrow['sex'] ?? '') .
-        "{$d1}{$d1}1{$d1}" . $ssRaw . $d0;
+        "{$d1}{$d1}1{$d1}" . $ssRaw .
+        str_repeat($d1, 3) .
+        $d1 . hl7Text($empRow['name'] ?? '') .
+        $d1 . hl7Text($empRow['street'] ?? '') . $d2 . hl7Text($empRow['street_line_2'] ?? '') . $d2 . hl7Text($empRow['city'] ?? '') . $d2 . hl7Text($empRow['state'] ?? '') . $d2 . hl7Zip($empRow['postal_code'] ?? '') .
+        $d0;
 
     // NK1 segment (only if guardian data exists)
     $nk1Segment = '';
@@ -574,7 +584,7 @@ function build_adt_placeholders($pdrow, $pprow, $event_type, $today)
                     $in1Segments .= "IN1" .
                         $d1 . ++$setid .
                         $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) .
-                        $d1 .
+                        $d1 . hl7Text(adt_in1_external_ins_id($payer['company']['id'] ?? '')) .
                         $d1 . hl7Text($payer['company']['name']) .
                         $d1 . hl7Text($payerAddr->get_line1()) .
                             $d2 . hl7Text($payerAddr->get_line2()) .
@@ -1177,7 +1187,7 @@ function adt_build_in1_from_sql($pid, $d0, $d1, $d2)
         $in1 .= "IN1" .
             $d1 . ++$setid .
             $d1 . hl7Text(adt_in1_external_ins_id($row['provider'] ?? '')) .
-            $d1 .
+            $d1 . hl7Text(adt_in1_external_ins_id($row['provider'] ?? '')) .
             $d1 . hl7Text($row['company_name'] ?? '') .
             $d1 . hl7Text($row['line1'] ?? '') .
                 $d2 . hl7Text($row['line2'] ?? '') .
